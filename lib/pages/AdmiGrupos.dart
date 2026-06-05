@@ -9,18 +9,158 @@ class GruposScreen extends StatefulWidget {
   _GruposScreenState createState() => _GruposScreenState();
 }
 
-class _GruposScreenState extends State<GruposScreen> {
+class _GruposScreenState extends State<GruposScreen>
+    with SingleTickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
-  final TextEditingController _claveController = TextEditingController();
-  final TextEditingController _nombreController = TextEditingController();
+  final _claveController = TextEditingController();
+  final _nombreController = TextEditingController();
   DateTime? _fechaInicio;
   DateTime? _fechaFin;
-  String _status = 'Activo';
-  int _mesesFiltro = 1;
   String _claveGenerada = '';
+  bool _guardando = false;
+
+  List<Grupo> _activos = [];
+  List<Grupo> _historico = [];
+  bool _cargando = true;
+  bool _mostrarHistorico = false; // colapsado por default
+
+  late TabController _tabController;
+  Timer? _bodegaTimer;
+
+  // ─── CICLO DE VIDA ────────────────────────────────────────────
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 2, vsync: this);
+    _cargarTodo();
+    _bodegaTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _verificarVencimientoBodega();
+    });
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _bodegaTimer?.cancel();
+    _claveController.dispose();
+    _nombreController.dispose();
+    super.dispose();
+  }
+
+  // ─── CARGA ────────────────────────────────────────────────────
+
+  Future<void> _cargarTodo() async {
+    setState(() => _cargando = true);
+    try {
+      final results = await Future.wait([
+        SupabaseService().obtenerGruposActivos(),
+        SupabaseService().obtenerGruposHistorico(),
+      ]);
+      if (mounted) {
+        setState(() {
+          _activos = results[0];
+          _historico = results[1];
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _cargando = false);
+    }
+  }
+
+  // ─── BODEGA ───────────────────────────────────────────────────
+
+  void _verificarVencimientoBodega() {
+    for (final grupo in _activos) {
+      if (grupo.bodegaProximaAVencer && mounted) {
+        _mostrarAvisoVencimiento(grupo);
+      } else if (grupo.bodegaVencida) {
+        SupabaseService().desactivarModoBodega(grupo.idGrupo);
+        _cargarTodo();
+      }
+    }
+  }
+
+  void _mostrarAvisoVencimiento(Grupo grupo) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: const Row(children: [
+          Icon(Icons.warning_amber_rounded, color: Colors.orange),
+          SizedBox(width: 8),
+          Text('Modo Bodega por vencer'),
+        ]),
+        content: Text(
+          '${grupo.nombreGrup}\n\n'
+          'Se desactivará en ${grupo.minutosRestantesBodega} minutos.\n'
+          '¿Deseas extender 5 horas más?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              SupabaseService().desactivarModoBodega(grupo.idGrupo);
+              _cargarTodo();
+            },
+            child: const Text('Desactivar ahora'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              SupabaseService().activarModoBodega(grupo.idGrupo);
+              _cargarTodo();
+            },
+            child: const Text('Extender 5 horas'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _toggleModoBodega(Grupo grupo) async {
+    if (grupo.modoBodega) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Desactivar Modo Bodega'),
+          content: Text(
+            '¿Desactivar el Modo Bodega para "${grupo.nombreGrup}"?\n\n'
+            'Los paqueteros perderán acceso a edición.',
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Desactivar'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        await SupabaseService().desactivarModoBodega(grupo.idGrupo);
+        _cargarTodo();
+      }
+    } else {
+      await SupabaseService().activarModoBodega(grupo.idGrupo);
+      _cargarTodo();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text('🏭 Modo Bodega activo — ${grupo.nombreGrup} — 5 horas'),
+          backgroundColor: Colors.green,
+        ));
+      }
+    }
+  }
+
+  // ─── FORMULARIO NUEVO GRUPO ───────────────────────────────────
 
   Future<void> _seleccionarFecha({required bool esInicio}) async {
-    DateTime? fecha = await showDatePicker(
+    final fecha = await showDatePicker(
       context: context,
       initialDate: DateTime.now(),
       firstDate: DateTime(2024),
@@ -38,476 +178,442 @@ class _GruposScreenState extends State<GruposScreen> {
     }
   }
 
-  List<Grupo> listaGrupos = [];
-
-  void _mostrarDialogoCambioStatus(BuildContext context, Grupo grupo) async {
-    final nuevoStatus = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Cambiar estatus'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: const Text('Activo'),
-              onTap: () => Navigator.pop(context, 1),
-            ),
-            ListTile(
-              title: const Text('Finalizado'),
-              onTap: () => Navigator.pop(context, 2),
-            ),
-            ListTile(
-              title: const Text('Cancelado'),
-              onTap: () => Navigator.pop(context, 3),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (nuevoStatus != null && nuevoStatus != grupo.status) {
-      await SupabaseService().actualizarStatusGrupo(grupo.idGrupo, nuevoStatus);
-      _cargarGrupos(); // refresca la lista
-    }
-  }
-
-  String obtenerNombreStatus(int status) {
-    switch (status) {
-      case 1:
-        return 'Activo';
-      case 2:
-        return 'Finalizado';
-      case 3:
-        return 'Cancelado';
-      default:
-        return 'Desconocido';
-    }
-  }
-
   void _generarClave() {
     if (_fechaInicio == null) return;
-
-    final anio = _fechaInicio!.year % 100;
-    final meses = [
-      'ENE',
-      'FEB',
-      'MAR',
-      'ABR',
-      'MAY',
-      'JUN',
-      'JUL',
-      'AGO',
-      'SEP',
-      'OCT',
-      'NOV',
-      'DIC'
+    const meses = [
+      'ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN',
+      'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'
     ];
+    final anio = (_fechaInicio!.year % 100).toString().padLeft(2, '0');
     final mes = meses[_fechaInicio!.month - 1];
-
-    final letras = _claveController.text
-        .toUpperCase()
-        .padRight(3, 'X'); // Asegura 3 letras
-
-    setState(() {
-      _claveGenerada = '${anio.toString().padLeft(2, '0')}$mes$letras';
-    });
+    final letras = _claveController.text.toUpperCase().padRight(3, 'X');
+    setState(() => _claveGenerada = '$anio$mes$letras');
   }
 
   Future<void> _guardarGrupo() async {
-    if (_formKey.currentState!.validate() &&
-        _fechaInicio != null &&
-        _fechaFin != null) {
-      final nuevoGrupo = Grupo(
+    if (!_formKey.currentState!.validate() ||
+        _fechaInicio == null ||
+        _fechaFin == null) return;
+
+    setState(() => _guardando = true);
+    try {
+      final nuevo = Grupo(
         idGrupo: _claveGenerada,
         nombreGrup: _nombreController.text.trim(),
         fechIni: _fechaInicio!,
         fechFin: _fechaFin!,
-        status: _status == 'Activo' ? 1 : 0,
+        status: 1,
         fecCrea: DateTime.now(),
       );
-
-      await SupabaseService().insertarGrupo(nuevoGrupo);
-
+      await SupabaseService().insertarGrupo(nuevo);
+      _claveController.clear();
+      _nombreController.clear();
       setState(() {
-        listaGrupos.insert(0, nuevoGrupo);
-        _claveController.clear();
-        _nombreController.clear();
         _fechaInicio = null;
         _fechaFin = null;
-        _status = 'Activo';
+        _claveGenerada = '';
       });
-    }
-  }
-
-  Future<void> _cargarGrupos() async {
-    try {
-      final grupos = await SupabaseService().obtenerGrupos(meses: _mesesFiltro);
-
-      setState(() {
-        listaGrupos = grupos;
-      });
-    } catch (e) {
-      print('Error al cargar grupos: $e');
-    }
-  }
-
-  Timer? _bodegaTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _cargarGrupos();
-    // Revisar cada minuto si alguna bodega está próxima a vencer
-    _bodegaTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      _verificarVencimientoBodega();
-    });
-  }
-
-  @override
-  void dispose() {
-    _bodegaTimer?.cancel();
-    super.dispose();
-  }
-
-  void _verificarVencimientoBodega() {
-    for (final grupo in listaGrupos) {
-      if (grupo.bodegaProximaAVencer && mounted) {
-        _mostrarAvisoVencimiento(grupo);
-      } else if (grupo.bodegaVencida && mounted) {
-        SupabaseService().desactivarModoBodega(grupo.idGrupo);
-        _cargarGrupos();
+      _cargarTodo();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Viaje creado correctamente'),
+          backgroundColor: Colors.green,
+        ));
       }
+    } finally {
+      if (mounted) setState(() => _guardando = false);
     }
   }
 
-  void _mostrarAvisoVencimiento(Grupo grupo) {
-    showDialog(
+  // ─── CAMBIO DE STATUS ─────────────────────────────────────────
+
+  void _mostrarOpcionesStatus(Grupo grupo) async {
+    final opciones = <int, String>{
+      1: 'Activo',
+      2: 'Finalizado',
+      3: 'Cancelado',
+    }..remove(grupo.status); // no mostrar el actual
+
+    final nuevo = await showModalBottomSheet<int>(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Row(children: [
-          const Icon(Icons.warning_amber_rounded, color: Colors.orange),
-          const SizedBox(width: 8),
-          const Text('Modo Bodega por vencer'),
-        ]),
-        content: Text(
-          '${grupo.nombreGrup}\n\n'
-          'El Modo Bodega se desactivará en ${grupo.minutosRestantesBodega} minutos.\n'
-          '¿Deseas extender 5 horas más?',
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Cambiar estado de "${grupo.nombreGrup}"',
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            ...opciones.entries.map((e) => ListTile(
+                  leading: Icon(_iconStatus(e.key),
+                      color: _colorStatus(e.key)),
+                  title: Text(e.value),
+                  onTap: () => Navigator.pop(ctx, e.key),
+                )),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              SupabaseService().desactivarModoBodega(grupo.idGrupo);
-              _cargarGrupos();
-            },
-            child: const Text('Desactivar ahora'),
+      ),
+    );
+
+    if (nuevo != null) {
+      await SupabaseService().actualizarStatusGrupo(grupo.idGrupo, nuevo);
+      _cargarTodo();
+    }
+  }
+
+  IconData _iconStatus(int s) {
+    switch (s) {
+      case 1: return Icons.check_circle_outline;
+      case 2: return Icons.archive_outlined;
+      case 3: return Icons.cancel_outlined;
+      default: return Icons.help_outline;
+    }
+  }
+
+  Color _colorStatus(int s) {
+    switch (s) {
+      case 1: return Colors.green;
+      case 2: return Colors.blueGrey;
+      case 3: return Colors.red;
+      default: return Colors.grey;
+    }
+  }
+
+  String _nombreStatus(int s) {
+    switch (s) {
+      case 1: return 'Activo';
+      case 2: return 'Finalizado';
+      case 3: return 'Cancelado';
+      default: return '?';
+    }
+  }
+
+  // ─── WIDGETS ──────────────────────────────────────────────────
+
+  Widget _chipBodega(Grupo grupo) {
+    return GestureDetector(
+      onTap: () => _toggleModoBodega(grupo),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: grupo.modoBodega ? Colors.green : Colors.grey.shade200,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: grupo.modoBodega ? Colors.green : Colors.grey.shade400),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(
+            grupo.modoBodega ? Icons.warehouse : Icons.warehouse_outlined,
+            size: 14,
+            color: grupo.modoBodega ? Colors.white : Colors.black54,
           ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              SupabaseService().activarModoBodega(grupo.idGrupo); // reset timer
-              _cargarGrupos();
-            },
-            child: const Text('Extender 5 horas'),
+          const SizedBox(width: 4),
+          Text(
+            grupo.modoBodega
+                ? '${grupo.minutosRestantesBodega}m'
+                : 'Bodega',
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: grupo.modoBodega ? Colors.white : Colors.black54),
           ),
-        ],
+          if (grupo.bodegaProximaAVencer) ...[
+            const SizedBox(width: 4),
+            const Icon(Icons.warning_amber_rounded,
+                size: 12, color: Colors.orange),
+          ],
+        ]),
       ),
     );
   }
 
-  Future<void> _toggleModoBodega(Grupo grupo) async {
-    if (grupo.modoBodega) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Desactivar Modo Bodega'),
-          content: Text(
-            '¿Desactivar el Modo Bodega para "${grupo.nombreGrup}"?\n\n'
-            'Los paqueteros perderán acceso a edición.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+  Widget _cardGrupo(Grupo grupo, {bool activo = true}) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      color: activo ? Colors.white : Colors.grey.shade50,
+      elevation: activo ? 2 : 1,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onLongPress: () => _mostrarOpcionesStatus(grupo),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(children: [
+            // Indicador color status
+            Container(
+              width: 4,
+              height: 50,
+              decoration: BoxDecoration(
+                color: _colorStatus(grupo.status),
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: Colors.red),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Desactivar'),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Expanded(
+                      child: Text(grupo.nombreGrup,
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                              color: activo ? Colors.black87 : Colors.black45)),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: _colorStatus(grupo.status).withAlpha(25),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                            color: _colorStatus(grupo.status).withAlpha(80)),
+                      ),
+                      child: Text(_nombreStatus(grupo.status),
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: _colorStatus(grupo.status),
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ]),
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    const Icon(Icons.calendar_today,
+                        size: 12, color: Colors.black38),
+                    const SizedBox(width: 4),
+                    Text(
+                      '${_fmt(grupo.fechIni)} → ${_fmt(grupo.fechFin)}',
+                      style: const TextStyle(
+                          fontSize: 12, color: Colors.black54),
+                    ),
+                  ]),
+                  const SizedBox(height: 2),
+                  Text('ID: ${grupo.idGrupo}',
+                      style: const TextStyle(
+                          fontSize: 11, color: Colors.black38)),
+                ],
+              ),
             ),
-          ],
+            if (activo) ...[
+              const SizedBox(width: 8),
+              _chipBodega(grupo),
+            ],
+          ]),
         ),
-      );
-      if (confirm == true) {
-        await SupabaseService().desactivarModoBodega(grupo.idGrupo);
-        _cargarGrupos();
-      }
-    } else {
-      await SupabaseService().activarModoBodega(grupo.idGrupo);
-      _cargarGrupos();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('🏭 Modo Bodega activo para ${grupo.nombreGrup} — 5 horas'),
-          backgroundColor: Colors.green,
-        ));
-      }
-    }
+      ),
+    );
   }
+
+  String _fmt(DateTime d) =>
+      '${d.day.toString().padLeft(2, '0')}/'
+      '${d.month.toString().padLeft(2, '0')}/'
+      '${(d.year % 100).toString().padLeft(2, '0')}';
+
+  // ─── BUILD ────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text("Administrar Grupos / Semanas")),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: SingleChildScrollView(
-          child: Column(
-            children: [
-              Card(
-                color: const Color.fromARGB(255, 227, 233, 253),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                elevation: 4,
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text("Nuevo Grupo",
-                                  style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.bold)),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text("Clave: $_claveGenerada",
-                                  style: const TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.bold)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _claveController,
-                                decoration: const InputDecoration(
-                                  labelText: 'Clave',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                                inputFormatters: [
-                                  LengthLimitingTextInputFormatter(
-                                      3), // Limita realmente la entrada
-                                ],
-                                validator: (value) =>
-                                    value!.isEmpty ? 'Campo obligatorio' : null,
-                                onChanged: (_) => _generarClave(),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 2,
-                              child: TextFormField(
-                                controller: _nombreController,
-                                decoration: const InputDecoration(
-                                  labelText: 'Nombre',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                                validator: (value) =>
-                                    value!.isEmpty ? 'Campo obligatorio' : null,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () =>
-                                    _seleccionarFecha(esInicio: true),
-                                icon: const Icon(Icons.date_range, size: 16),
-                                label: Text(
-                                  _fechaInicio == null
-                                      ? 'Fecha inicio'
-                                      : '${_fechaInicio!.toLocal()}'
-                                          .split(' ')[0],
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: () =>
-                                    _seleccionarFecha(esInicio: false),
-                                icon: const Icon(Icons.date_range, size: 16),
-                                label: Text(
-                                  _fechaFin == null
-                                      ? 'Fecha fin'
-                                      : '${_fechaFin!.toLocal()}'.split(' ')[0],
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: FilledButton.icon(
-                            onPressed: _guardarGrupo,
-                            icon: const Icon(Icons.save, size: 18),
-                            label: const Text("Guardar",
-                                style: TextStyle(fontSize: 13)),
-                            style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 10)),
+      backgroundColor: const Color(0xFFF5F6FA),
+      appBar: AppBar(
+        title: const Text('Viajes / Grupos'),
+        bottom: TabBar(
+          controller: _tabController,
+          tabs: [
+            Tab(
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.local_shipping_outlined, size: 16),
+                const SizedBox(width: 6),
+                Text('Activos (${_activos.length})'),
+              ]),
+            ),
+            Tab(
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.archive_outlined, size: 16),
+                const SizedBox(width: 6),
+                Text('Historial (${_historico.length})'),
+              ]),
+            ),
+          ],
+        ),
+      ),
+      body: _cargando
+          ? const Center(child: CircularProgressIndicator())
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                // ── Tab Activos ──────────────────────────────
+                RefreshIndicator(
+                  onRefresh: _cargarTodo,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.all(12),
+                    child: Column(children: [
+                      // Form nuevo grupo
+                      _formNuevoGrupo(),
+                      const SizedBox(height: 16),
+
+                      if (_activos.isEmpty)
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(32),
+                            child: Column(children: [
+                              Icon(Icons.local_shipping_outlined,
+                                  size: 48, color: Colors.grey.shade300),
+                              const SizedBox(height: 8),
+                              const Text('No hay viajes activos',
+                                  style: TextStyle(color: Colors.black38)),
+                            ]),
                           ),
-                        ),
-                      ],
-                    ),
+                        )
+                      else
+                        ..._activos.map((g) => _cardGrupo(g, activo: true)),
+                    ]),
                   ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              const Divider(),
-              const Align(
-                alignment: Alignment.centerLeft,
-                child: Text("Grupos Registrados",
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      value: _mesesFiltro,
-                      decoration: const InputDecoration(
-                        labelText: 'Filtrar por últimos meses',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+
+                // ── Tab Historial ────────────────────────────
+                RefreshIndicator(
+                  onRefresh: _cargarTodo,
+                  child: _historico.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.archive_outlined,
+                                  size: 48, color: Colors.grey.shade300),
+                              const SizedBox(height: 8),
+                              const Text('Sin historial aún',
+                                  style: TextStyle(color: Colors.black38)),
+                            ],
+                          ),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: _historico.length,
+                          itemBuilder: (_, i) =>
+                              _cardGrupo(_historico[i], activo: false),
+                        ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _formNuevoGrupo() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.black.withAlpha(12),
+              blurRadius: 6,
+              offset: const Offset(0, 2))
+        ],
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          leading: const Icon(Icons.add_circle_outline),
+          title: const Text('Nuevo viaje',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          subtitle: _claveGenerada.isNotEmpty
+              ? Text('Clave: $_claveGenerada',
+                  style: const TextStyle(
+                      fontSize: 12, color: Color(0xFF0094FC)))
+              : null,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Form(
+                key: _formKey,
+                child: Column(children: [
+                  Row(children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _claveController,
+                        decoration: const InputDecoration(
+                          labelText: 'Clave (3 letras)',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        inputFormatters: [
+                          LengthLimitingTextInputFormatter(3),
+                          FilteringTextInputFormatter.allow(
+                              RegExp(r'[a-zA-Z]')),
+                        ],
+                        textCapitalization: TextCapitalization.characters,
+                        validator: (v) =>
+                            (v == null || v.isEmpty) ? 'Requerido' : null,
+                        onChanged: (_) => _generarClave(),
                       ),
-                      items: List.generate(5, (index) {
-                        final valor = index + 1;
-                        return DropdownMenuItem<int>(
-                          value: valor,
-                          child: Text(
-                              'Últimos $valor mes${valor > 1 ? "es" : ""}'),
-                        );
-                      }),
-                      onChanged: (valor) {
-                        if (valor != null) {
-                          setState(() {
-                            _mesesFiltro = valor;
-                          });
-                          _cargarGrupos(); // recarga con el filtro actualizado
-                        }
-                      },
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: TextFormField(
+                        controller: _nombreController,
+                        decoration: const InputDecoration(
+                          labelText: 'Nombre del viaje',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                        validator: (v) =>
+                            (v == null || v.isEmpty) ? 'Requerido' : null,
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _seleccionarFecha(esInicio: true),
+                        icon: const Icon(Icons.date_range, size: 15),
+                        label: Text(
+                          _fechaInicio == null
+                              ? 'Fecha inicio'
+                              : _fmt(_fechaInicio!),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _seleccionarFecha(esInicio: false),
+                        icon: const Icon(Icons.date_range, size: 15),
+                        label: Text(
+                          _fechaFin == null ? 'Fecha fin' : _fmt(_fechaFin!),
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _guardando ? null : _guardarGrupo,
+                      icon: _guardando
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.save, size: 18),
+                      label: Text(_guardando ? 'Guardando…' : 'Crear viaje'),
                     ),
                   ),
-                ],
+                ]),
               ),
-              const SizedBox(height: 10),
-              ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: listaGrupos.length,
-                itemBuilder: (context, index) {
-                  final grupo = listaGrupos[index];
-                  return Card(
-                    color: Colors.blue.shade50,
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    elevation: 3,
-                    margin: const EdgeInsets.symmetric(vertical: 6),
-                    child: ListTile(
-                      title: Text(grupo.nombreGrup,
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text("Clave: ${grupo.idGrupo}"),
-                          Text(
-                            "Del ${grupo.fechIni.toLocal().toString().split(' ')[0]} "
-                            "al ${grupo.fechFin.toLocal().toString().split(' ')[0]}",
-                          ),
-                          Text("Status: ${obtenerNombreStatus(grupo.status)}"),
-                        ],
-                      ),
-                      isThreeLine: true,
-                      onLongPress: () {
-                        _mostrarDialogoCambioStatus(context, grupo);
-                      },
-                      trailing: grupo.status == 1
-                          ? Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                GestureDetector(
-                                  onTap: () => _toggleModoBodega(grupo),
-                                  child: AnimatedContainer(
-                                    duration:
-                                        const Duration(milliseconds: 200),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 8, vertical: 4),
-                                    decoration: BoxDecoration(
-                                      color: grupo.modoBodega
-                                          ? Colors.green
-                                          : Colors.grey.shade300,
-                                      borderRadius:
-                                          BorderRadius.circular(20),
-                                    ),
-                                    child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            grupo.modoBodega
-                                                ? Icons.warehouse
-                                                : Icons.warehouse_outlined,
-                                            size: 14,
-                                            color: grupo.modoBodega
-                                                ? Colors.white
-                                                : Colors.black54,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            grupo.modoBodega
-                                                ? '${grupo.minutosRestantesBodega}m'
-                                                : 'Bodega',
-                                            style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                                color: grupo.modoBodega
-                                                    ? Colors.white
-                                                    : Colors.black54),
-                                          ),
-                                        ]),
-                                  ),
-                                ),
-                                if (grupo.bodegaProximaAVencer)
-                                  const Text('¡Por vencer!',
-                                      style: TextStyle(
-                                          fontSize: 9, color: Colors.orange)),
-                              ],
-                            )
-                          : null,
-                    ),
-                  );
-                },
-              )
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

@@ -89,6 +89,27 @@ class SupabaseService {
     await supabase.from('Grupos').insert(grupo.toMap());
   }
 
+  /// Trae grupos activos (status=1)
+  Future<List<Grupo>> obtenerGruposActivos() async {
+    final data = await supabase
+        .from('Grupos')
+        .select()
+        .eq('status', 1)
+        .order('FecCrea', ascending: false);
+    return (data as List).map((e) => Grupo.fromMap(e)).toList();
+  }
+
+  /// Trae grupos finalizados o cancelados (status 2 o 3)
+  Future<List<Grupo>> obtenerGruposHistorico() async {
+    final data = await supabase
+        .from('Grupos')
+        .select()
+        .inFilter('status', [2, 3])
+        .order('FecCrea', ascending: false);
+    return (data as List).map((e) => Grupo.fromMap(e)).toList();
+  }
+
+  /// Mantener compatibilidad con el filtro por meses donde se use
   Future<List<Grupo>> obtenerGrupos({required int meses}) async {
     final ahora = DateTime.now();
     final fechaLimite = DateTime(ahora.year, ahora.month - (meses - 1));
@@ -117,6 +138,29 @@ class SupabaseService {
 
   // ─── CLIENTES ─────────────────────────────────────────────────
 
+  /// Busca cliente exacto por teléfono. Retorna null si no existe.
+  Future<Map<String, dynamic>?> buscarClientePorTelefono(String tel) async {
+    try {
+      final data = await supabase
+          .from('Clientes')
+          .select()
+          .eq('Telefono', tel)
+          .maybeSingle();
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Actualiza nombre y dirección de un cliente existente
+  Future<void> actualizarCliente(
+      String idClien, String nombre, String direccion) async {
+    await supabase.from('Clientes').update({
+      'Nombre': nombre,
+      'Direccion': direccion,
+    }).eq('idClien', idClien);
+  }
+
   Future<String?> insertarCliente(Cliente cliente) async {
     try {
       final response = await supabase
@@ -133,6 +177,15 @@ class SupabaseService {
     } catch (e) {
       return null;
     }
+  }
+
+  /// Descarga todos los clientes de Supabase (para el caché local)
+  Future<List<Map<String, dynamic>>> descargarTodosLosClientes() async {
+    final data = await supabase
+        .from('Clientes')
+        .select()
+        .order('Nombre', ascending: true);
+    return List<Map<String, dynamic>>.from(data);
   }
 
   Future<List<Map<String, dynamic>>> buscarClientes({
@@ -166,6 +219,20 @@ class SupabaseService {
     } catch (e) {
       return false;
     }
+  }
+
+  /// Retorna los paquetes como Map (para guardar en SQLite sin parsear)
+  Future<List<Map<String, dynamic>>> obtenerPaquetesRaw({
+    required String grupoId,
+    String? lugarId,
+  }) async {
+    var consulta = supabase.from('Paquetes').select();
+    consulta = consulta.eq('GrupoId', grupoId);
+    if (lugarId != null && lugarId.isNotEmpty) {
+      consulta = consulta.eq('LugarId', lugarId);
+    }
+    final data = await consulta;
+    return List<Map<String, dynamic>>.from(data);
   }
 
   Future<List<Paquete>> obtenerPaquetes({
@@ -477,12 +544,16 @@ class SupabaseService {
         await supabase.storage.from('fotos').uploadBinary(
               ruta,
               bytes,
-              fileOptions: const FileOptions(contentType: 'image/jpeg'),
+              fileOptions: const FileOptions(
+                contentType: 'image/jpeg',
+                upsert: true, // sobreescribir si ya existe
+              ),
             );
         final url = supabase.storage.from('fotos').getPublicUrl(ruta);
         urls.add(url);
       } catch (e) {
-        // Continuar con las demás si una falla
+        debugPrint('❌ Error subiendo foto "$ruta": $e');
+        rethrow; // propagar para que la UI lo muestre
       }
     }
     return urls.join(',');

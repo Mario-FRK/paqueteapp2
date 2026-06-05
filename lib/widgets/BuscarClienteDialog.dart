@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:paqueteapp/models/ClientesModel.dart';
+import 'package:paqueteapp/services/local_db_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 
 class BuscarClienteDialog extends StatefulWidget {
@@ -42,9 +43,9 @@ class _BuscarClienteDialogState extends State<BuscarClienteDialog> {
   Future<void> _buscarClientes() async {
     final nombre = _nombreCtrl.text.trim();
     final telefono = _telefonoCtrl.text.trim();
+    final query = nombre.isNotEmpty ? nombre : telefono;
 
-    // Si ambos están vacíos, limpiamos los resultados
-    if (nombre.isEmpty && telefono.isEmpty) {
+    if (query.isEmpty) {
       setState(() {
         _resultados = [];
         _clienteSeleccionado = null;
@@ -52,15 +53,21 @@ class _BuscarClienteDialogState extends State<BuscarClienteDialog> {
       return;
     }
 
-    final data = await SupabaseService()
-        .buscarClientes(nombre: nombre, telefono: telefono);
+    // Primero busca en caché local (funciona sin red)
+    List<Map<String, dynamic>> data =
+        await LocalDbService.buscarClientes(query);
 
-    // Verifica si hay resultados
+    // Si el caché está vacío, intenta Supabase
+    if (data.isEmpty) {
+      try {
+        data = await SupabaseService()
+            .buscarClientes(nombre: nombre, telefono: telefono);
+      } catch (_) {}
+    }
+
     final resultadosFiltrados = data.map((e) => Cliente.fromMap(e)).toList();
-
     setState(() {
       _resultados = resultadosFiltrados;
-      // Si el cliente seleccionado ya no está en la nueva lista, lo quitamos
       if (!_resultados.contains(_clienteSeleccionado)) {
         _clienteSeleccionado = null;
       }

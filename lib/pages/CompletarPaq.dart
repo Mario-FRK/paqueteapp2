@@ -30,6 +30,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
   bool _guardando = false;
   bool _bloqueado = false; // otro usuario está editando
   String _bloqueadoPorNom = '';
+  bool _guardoCompleto = false; // true solo si guardó con "Sí, listo"
 
   String _miUserId = '';
   String _miNombre = '';
@@ -106,6 +107,11 @@ class _CompletarPaqState extends State<CompletarPaq> {
     _heartbeatTimer?.cancel();
     if (!_bloqueado) {
       _service.liberarBloqueo(widget.paquete.idPaq, widget.paquete.grupoId);
+      // Si salió sin completar → regresar a Recogido (1)
+      if (!_guardoCompleto) {
+        _service.cambiarStatusPaquete(
+            widget.paquete.idPaq, widget.paquete.grupoId, 1);
+      }
     }
     super.dispose();
   }
@@ -145,29 +151,44 @@ class _CompletarPaqState extends State<CompletarPaq> {
         ]),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('No, seguir editando'),
+            onPressed: () => Navigator.pop(ctx, null), // cancelar, no salir
+            child: const Text('Cancelar'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false), // guarda y sale, vuelve a Recogido
+            child: const Text('Guardar y salir'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sí, listo'),
+            onPressed: () => Navigator.pop(ctx, true), // completo → Pendiente
+            child: const Text('Sí, listo ✓'),
           ),
         ],
       ),
     );
 
-    if (completo == null || !mounted) return;
+    if (completo == null) return; // Cancelar → seguir editando
+    if (!mounted) return;
     setState(() => _guardando = true);
 
     try {
       String? fotsCadena = imagenesExistentes.join(',');
       if (imagenesNuevas.isNotEmpty) {
-        final paqId = '${widget.paquete.grupoId}${widget.paquete.idPaq}';
-        final nuevasUrls =
-            await _service.subirImagenesYObtenerCadena(paqId, imagenesNuevas);
-        if (nuevasUrls.isNotEmpty) {
-          fotsCadena =
-              fotsCadena.isEmpty ? nuevasUrls : '$fotsCadena,$nuevasUrls';
+        try {
+          final paqId = '${widget.paquete.grupoId}${widget.paquete.idPaq}';
+          final nuevasUrls =
+              await _service.subirImagenesYObtenerCadena(paqId, imagenesNuevas);
+          if (nuevasUrls.isNotEmpty) {
+            fotsCadena =
+                fotsCadena.isEmpty ? nuevasUrls : '$fotsCadena,$nuevasUrls';
+          }
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('Error al subir fotos: $e'),
+              backgroundColor: Colors.red,
+            ));
+          }
+          return;
         }
       }
 
@@ -196,11 +217,12 @@ class _CompletarPaqState extends State<CompletarPaq> {
         statusP: nuevoStatus,
       );
 
-      // Si quedó completo → liberar bloqueo
+      // Marcar flag para que dispose no revierta el status
       if (completo) {
+        _guardoCompleto = true;
+        _heartbeatTimer?.cancel();
         await _service.liberarBloqueo(
             widget.paquete.idPaq, widget.paquete.grupoId);
-        _heartbeatTimer?.cancel();
       }
 
       if (mounted) {

@@ -143,6 +143,153 @@ class _NuevoPaqState extends State<NuevoPaq> {
     if (imagen != null) setState(() => imagenes.add(imagen));
   }
 
+  // ─── DIÁLOGO CLIENTE DUPLICADO ───────────────────────────────
+
+  Future<String?> _mostrarDialogoDuplicado(
+      Map<String, dynamic> existente) async {
+    final nombreExistente = existente['Nombre'] ?? '';
+    final dirExistente = existente['Direccion'] ?? '';
+    final nombreNuevo = _nombreController.text;
+    final dirNuevo = _direccController.text;
+    final telefono = _telefController.text;
+
+    final hayCambios =
+        nombreExistente != nombreNuevo || dirExistente != dirNuevo;
+
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Row(children: [
+          const Icon(Icons.person_search, color: Colors.orange),
+          const SizedBox(width: 8),
+          const Text('Teléfono ya registrado'),
+        ]),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('El número $telefono ya existe en el sistema.',
+                  style: const TextStyle(fontSize: 13)),
+              const SizedBox(height: 14),
+
+              // Tabla comparativa
+              Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.grey.shade300),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(children: [
+                  // Header
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(8)),
+                    ),
+                    child: Row(children: const [
+                      Expanded(
+                          child: Text('Campo',
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.black54))),
+                      Expanded(
+                          child: Text('Registrado',
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blueGrey))),
+                      Expanded(
+                          child: Text('Nuevo',
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blue))),
+                    ]),
+                  ),
+                  const Divider(height: 1),
+                  _filaComparacion(
+                      'Nombre', nombreExistente, nombreNuevo),
+                  const Divider(height: 1),
+                  _filaComparacion(
+                      'Dirección', dirExistente, dirNuevo),
+                ]),
+              ),
+
+              if (!hayCambios) ...[
+                const SizedBox(height: 10),
+                const Row(children: [
+                  Icon(Icons.check_circle, size: 14, color: Colors.green),
+                  SizedBox(width: 4),
+                  Text('Los datos son idénticos',
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.green)),
+                ]),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, null),
+            child: const Text('Cancelar'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, 'mantener'),
+            child: const Text('Usar existente'),
+          ),
+          if (hayCambios)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'actualizar'),
+              child: const Text('Actualizar datos'),
+            ),
+          if (!hayCambios)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'mantener'),
+              child: const Text('Continuar'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filaComparacion(String campo, String anterior, String nuevo) {
+    final diferente = anterior != nuevo;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: Text(campo,
+              style: const TextStyle(
+                  fontSize: 11, color: Colors.black54)),
+        ),
+        Expanded(
+          child: Text(
+            anterior.isEmpty ? '—' : anterior,
+            style: TextStyle(
+                fontSize: 11,
+                color: diferente ? Colors.red.shade400 : Colors.black87),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            nuevo.isEmpty ? '—' : nuevo,
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight:
+                    diferente ? FontWeight.bold : FontWeight.normal,
+                color:
+                    diferente ? Colors.blue.shade700 : Colors.black87),
+          ),
+        ),
+      ]),
+    );
+  }
+
   // ─── GUARDAR ──────────────────────────────────────────────────
 
   Future<void> _guardar() async {
@@ -152,26 +299,58 @@ class _NuevoPaqState extends State<NuevoPaq> {
     try {
       String clienteIdFinal = clienteid;
       if (!clienteEsValido) {
-        final nuevoCliente = Cliente(
-          ClienId: '',
-          ClienNomb: _nombreController.text,
-          ClienLug: lugClavSelec,
-          ClienDir: _direccController.text,
-          ClienTel: _telefController.text,
-        );
-        clienteIdFinal =
-            await SupabaseService().insertarCliente(nuevoCliente) ?? '';
-        if (clienteIdFinal.isEmpty) {
-          _snack('Error al registrar cliente', error: true);
-          return;
+        // Verificar si el teléfono ya existe
+        final existente = await SupabaseService()
+            .buscarClientePorTelefono(_telefController.text);
+
+        if (existente != null && mounted) {
+          // Mostrar diálogo comparativo
+          final decision = await _mostrarDialogoDuplicado(existente);
+          if (decision == null) return; // canceló
+
+          if (decision == 'actualizar') {
+            // Actualizar datos del cliente existente
+            await SupabaseService().actualizarCliente(
+              existente['idClien'],
+              _nombreController.text,
+              _direccController.text,
+            );
+            clienteIdFinal = existente['idClien'];
+          } else {
+            // Usar cliente existente sin cambios
+            clienteIdFinal = existente['idClien'];
+          }
+          clienteid = clienteIdFinal;
+        } else {
+          // Nuevo cliente
+          final nuevoCliente = Cliente(
+            ClienId: '',
+            ClienNomb: _nombreController.text,
+            ClienLug: lugClavSelec,
+            ClienDir: _direccController.text,
+            ClienTel: _telefController.text,
+          );
+          clienteIdFinal =
+              await SupabaseService().insertarCliente(nuevoCliente) ?? '';
+          if (clienteIdFinal.isEmpty) {
+            _snack('Error al registrar cliente', error: true);
+            return;
+          }
+          clienteid = clienteIdFinal;
         }
-        clienteid = clienteIdFinal;
       }
 
       String fotos = '';
       if (imagenes.isNotEmpty) {
-        fotos = await SupabaseService()
-            .subirImagenesYObtenerCadena(_grupoSeleccionado + _paqueteid, imagenes);
+        try {
+          fotos = await SupabaseService()
+              .subirImagenesYObtenerCadena(_grupoSeleccionado + _paqueteid, imagenes);
+        } catch (e) {
+          if (mounted) {
+            _snack('Error al subir fotos: $e', error: true);
+          }
+          return;
+        }
       }
 
       final paquete = Paquete(
@@ -233,13 +412,13 @@ class _NuevoPaqState extends State<NuevoPaq> {
   // ─── WIDGETS ──────────────────────────────────────────────────
 
   Widget _label(String t) => Padding(
-        padding: const EdgeInsets.only(left: 2, bottom: 4, top: 8),
+        padding: const EdgeInsets.only(left: 2, bottom: 3, top: 6),
         child: Text(t,
             style: const TextStyle(
-                fontSize: 11,
+                fontSize: 10,
                 fontWeight: FontWeight.w600,
                 color: Colors.black54,
-                letterSpacing: 0.5)),
+                letterSpacing: 0.4)),
       );
 
   InputDecoration _deco(String hint, {IconData? icon}) => InputDecoration(
@@ -287,7 +466,7 @@ class _NuevoPaqState extends State<NuevoPaq> {
             ]),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: children),
@@ -449,14 +628,14 @@ class _NuevoPaqState extends State<NuevoPaq> {
             // ── Formulario
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 child: Column(
                   children: [
                     // Card Destinatario
                     _card('Destinatario', Icons.person_pin_outlined, [
+                      // Fila 1: Destino + Teléfono (igual espacio)
                       Row(children: [
                         Expanded(
-                          flex: 2,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -465,13 +644,11 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                 decoration: _deco('Ciudad'),
                                 value: _lugarSeleccionado,
                                 items: lugares
-                                    .where(
-                                        (l) => l.statuslug && l.pais == 'US')
+                                    .where((l) => l.statuslug && l.pais == 'US')
                                     .map((l) => DropdownMenuItem<Lugar>(
                                           value: l,
                                           child: Text(l.nombre,
-                                              style: const TextStyle(
-                                                  fontSize: 12)),
+                                              style: const TextStyle(fontSize: 12)),
                                         ))
                                     .toList(),
                                 onChanged: (v) => setState(() {
@@ -479,8 +656,7 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                   lugClavSelec = v!.idClav;
                                   _cargarResumen();
                                 }),
-                                validator: (v) =>
-                                    v == null ? 'Requerido' : null,
+                                validator: (v) => v == null ? 'Requerido' : null,
                               ),
                             ],
                           ),
@@ -493,18 +669,28 @@ class _NuevoPaqState extends State<NuevoPaq> {
                               _label('TELÉFONO'),
                               TextFormField(
                                 controller: _telefController,
-                                decoration: _deco('10 dígitos',
-                                    icon: Icons.phone),
+                                decoration: InputDecoration(
+                                  hintText: '10 dígitos',
+                                  hintStyle: const TextStyle(
+                                      fontSize: 12, color: Colors.black38),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 10),
+                                  border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8)),
+                                  prefixIcon: const Icon(Icons.phone, size: 15),
+                                ),
                                 keyboardType: TextInputType.phone,
                                 inputFormatters: [
                                   FilteringTextInputFormatter.digitsOnly,
                                   LengthLimitingTextInputFormatter(10),
                                 ],
-                                style: const TextStyle(fontSize: 13),
+                                style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    letterSpacing: 0.5),
                                 validator: (v) {
-                                  if (v == null || v.isEmpty) {
-                                    return 'Requerido';
-                                  }
+                                  if (v == null || v.isEmpty) return 'Requerido';
                                   if (v.length != 10) return '10 dígitos';
                                   return null;
                                 },
@@ -513,6 +699,8 @@ class _NuevoPaqState extends State<NuevoPaq> {
                           ),
                         ),
                       ]),
+
+                      // Fila 2: Nombre + botón buscar
                       _label('NOMBRE'),
                       Row(children: [
                         Expanded(
@@ -525,66 +713,65 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                 (v == null || v.isEmpty) ? 'Requerido' : null,
                           ),
                         ),
+                        const SizedBox(width: 6),
                         // Botón buscar cliente
-                        Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: Tooltip(
-                            message: 'Buscar cliente',
-                            child: InkWell(
-                              onTap: () async {
-                                final c = await showDialog<Cliente?>(
-                                  context: context,
-                                  builder: (_) =>
-                                      const BuscarClienteDialog(),
-                                );
-                                if (!context.mounted) return;
-                                setState(() {
-                                  if (c != null) {
-                                    clienteid = c.ClienId;
-                                    _nombreController.text = c.ClienNomb;
-                                    _telefController.text = c.ClienTel;
-                                    _direccController.text = c.ClienDir;
-                                    clienteEsValido = true;
-                                    lugClavSelec = c.ClienLug ?? '';
-                                    _lugarSeleccionado = lugares.firstWhere(
-                                      (l) => l.idClav == c.ClienLug,
-                                      orElse: () => lugares.first,
-                                    );
-                                  } else {
-                                    clienteid = '';
-                                    clienteEsValido = false;
-                                  }
-                                  _cargarResumen();
-                                });
-                              },
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: clienteEsValido
-                                      ? Colors.green.shade50
-                                      : Colors.grey.shade100,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: clienteEsValido
-                                        ? Colors.green
-                                        : Colors.grey.shade300,
-                                  ),
-                                ),
-                                child: Icon(
-                                  clienteEsValido
-                                      ? Icons.check_circle
-                                      : Icons.search,
+                        Tooltip(
+                          message: clienteEsValido ? 'Cliente encontrado' : 'Buscar cliente',
+                          child: InkWell(
+                            onTap: () async {
+                              final c = await showDialog<Cliente?>(
+                                context: context,
+                                builder: (_) => const BuscarClienteDialog(),
+                              );
+                              if (!context.mounted) return;
+                              setState(() {
+                                if (c != null) {
+                                  clienteid = c.ClienId;
+                                  _nombreController.text = c.ClienNomb;
+                                  _telefController.text = c.ClienTel;
+                                  _direccController.text = c.ClienDir;
+                                  clienteEsValido = true;
+                                  lugClavSelec = c.ClienLug ?? '';
+                                  _lugarSeleccionado = lugares.firstWhere(
+                                    (l) => l.idClav == c.ClienLug,
+                                    orElse: () => lugares.first,
+                                  );
+                                } else {
+                                  clienteid = '';
+                                  clienteEsValido = false;
+                                }
+                                _cargarResumen();
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              padding: const EdgeInsets.all(9),
+                              decoration: BoxDecoration(
+                                color: clienteEsValido
+                                    ? Colors.green.shade50
+                                    : Colors.grey.shade100,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
                                   color: clienteEsValido
                                       ? Colors.green
-                                      : Colors.grey,
-                                  size: 22,
+                                      : Colors.grey.shade300,
                                 ),
+                              ),
+                              child: Icon(
+                                clienteEsValido
+                                    ? Icons.check_circle
+                                    : Icons.search,
+                                color: clienteEsValido
+                                    ? Colors.green
+                                    : Colors.grey,
+                                size: 20,
                               ),
                             ),
                           ),
                         ),
                       ]),
+
+                      // Fila 3: Dirección
                       _label('DIRECCIÓN'),
                       TextFormField(
                         controller: _direccController,
