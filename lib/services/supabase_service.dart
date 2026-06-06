@@ -4,7 +4,9 @@ import 'package:paqueteapp/models/ClientesModel.dart';
 import 'package:paqueteapp/models/GruposModel.dart';
 import 'package:paqueteapp/models/LugarModel.dart';
 import 'package:paqueteapp/models/PaquetesModel.dart';
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:paqueteapp/models/UsuarioModel.dart';
 
 import '../providers/preferen_usr.dart';
 import '../services/supabase_config.dart';
@@ -136,6 +138,108 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(data);
   }
 
+  // ─── USUARIOS ─────────────────────────────────────────────────
+
+  Future<List<Map<String, dynamic>>> obtenerUsuarios() async {
+    final data = await supabase
+        .from('profiles')
+        .select()
+        .order('Nombre', ascending: true);
+    return List<Map<String, dynamic>>.from(data);
+  }
+
+  /// Genera la siguiente ClaveFolio para el país y rol dado
+  /// Formato: MX01A, MX02P, US01A, etc.
+  Future<String> _generarProximaClave({
+    required String pais,
+    required String rol,
+  }) async {
+    final rolCode = rol == 'Admin' ? 'A' : 'P';
+    final patron = '$pais%$rolCode'; // MX%A, US%P
+
+    final data = await supabase
+        .from('profiles')
+        .select('ClaveFolio')
+        .like('ClaveFolio', patron)
+        .order('ClaveFolio', ascending: false)
+        .limit(1);
+
+    int siguiente = 1;
+    if (data.isNotEmpty) {
+      final ultima = data.first['ClaveFolio'] as String;
+      // Formato: MX01A → extrae "01"
+      if (ultima.length >= 4) {
+        final numero = ultima.substring(2, 4);
+        siguiente = (int.tryParse(numero) ?? 0) + 1;
+      }
+    }
+
+    return await Usuario.generarClaveFolio(
+      pais: pais,
+      rol: rol,
+      secuencial: siguiente,
+    );
+  }
+
+  Future<String?> crearUsuario({
+    required String email,
+    required String password,
+    required String nombre,
+    required String rol,
+    required String pais,
+    required String? telefono,
+  }) async {
+    try {
+      // 1. Crear usuario en auth
+      final authResponse = await supabase.auth.signUp(
+        email: email,
+        password: password,
+      );
+
+      if (authResponse.user == null) {
+        debugPrint('Error: No se creó usuario en auth');
+        return null;
+      }
+
+      final userId = authResponse.user!.id;
+
+      // 2. Generar clave folio
+      final claveFolio = await _generarProximaClave(pais: pais, rol: rol);
+
+      // 3. Insertar profile con el ID del usuario auth
+      await supabase.from('profiles').insert({
+        'id': userId,
+        'Nombre': nombre,
+        'RolUsr': rol,
+        'ClaveFolio': claveFolio,
+        'Telefono': telefono,
+      });
+
+      return userId;
+    } catch (e) {
+      debugPrint('Error creando usuario: $e');
+      return null;
+    }
+  }
+
+  Future<void> actualizarUsuario({
+    required String id,
+    required String nombre,
+    required String rol,
+    required String? telefono,
+  }) async {
+    await supabase.from('profiles').update({
+      'Nombre': nombre,
+      'RolUsr': rol,
+      'Telefono': telefono,
+    }).eq('id', id);
+  }
+
+  Future<void> eliminarUsuario(String id) async {
+    await supabase.from('profiles').delete().eq('id', id);
+  }
+
+
   // ─── CLIENTES ─────────────────────────────────────────────────
 
   /// Busca cliente exacto por teléfono. Retorna null si no existe.
@@ -239,12 +343,24 @@ class SupabaseService {
     required String grupoId,
     String? lugarId,
   }) async {
-    var consulta = supabase.from('Paquetes').select();
+    var consulta = supabase.from('Paquetes').select('*');
     consulta = consulta.eq('GrupoId', grupoId);
     if (lugarId != null && lugarId.isNotEmpty) {
       consulta = consulta.eq('LugarId', lugarId);
     }
     final data = await consulta;
+    return (data as List).map((item) => Paquete.fromMap(item)).toList();
+  }
+
+  /// Obtiene paquetes de un grupo, ordenados por lugar (para reportes)
+  Future<List<Paquete>> obtenerPaquetesPorLugar({
+    required String grupoId,
+  }) async {
+    final data = await supabase
+        .from('Paquetes')
+        .select('*')
+        .eq('GrupoId', grupoId)
+        .order('LugarId', ascending: true);
     return (data as List).map((item) => Paquete.fromMap(item)).toList();
   }
 

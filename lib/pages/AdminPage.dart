@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:paqueteapp/pages/ClientesScreen.dart';
+import 'package:paqueteapp/pages/UsuariosScreen.dart';
+import 'package:paqueteapp/pages/ReportesScreen.dart';
+import 'package:paqueteapp/pages/EtiquetasScreen.dart';
 
 class AdminPage extends StatelessWidget {
   const AdminPage({super.key});
@@ -55,9 +58,37 @@ class AdminPage extends StatelessWidget {
               context,
               icon: Icons.person_outline,
               label: 'Usuarios',
-              sublabel: 'Próximamente',
-              color: Colors.grey,
-              disabled: true,
+              sublabel: 'Gestión de usuarios',
+              color: const Color(0xFFF57C00),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const UsuariosScreen()),
+              ),
+            ),
+            _boton(
+              context,
+              icon: Icons.assessment_outlined,
+              label: 'Reportes',
+              sublabel: 'Listas y datos',
+              color: const Color(0xFF1565C0),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const ReportesScreen()),
+              ),
+            ),
+            _boton(
+              context,
+              icon: Icons.local_shipping_outlined,
+              label: 'Etiquetas',
+              sublabel: 'Impresión de etiquetas',
+              color: const Color(0xFFD32F2F),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const EtiquetasScreen()),
+              ),
             ),
           ],
         ),

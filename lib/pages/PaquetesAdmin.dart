@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:paqueteapp/pages/DetallePaq.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:paqueteapp/models/GruposModel.dart';
 import 'package:paqueteapp/models/PaquetesModel.dart';
 import 'package:paqueteapp/models/LugarModel.dart';
 import 'package:paqueteapp/pages/CompletarPaq.dart';
-import 'package:paqueteapp/pages/DetallePaq.dart';
 import 'package:paqueteapp/providers/preferen_usr.dart';
 import 'package:paqueteapp/services/local_db_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 import 'package:paqueteapp/services/sync_service.dart';
+import 'package:paqueteapp/services/pdf_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class PaquetesAdmin extends StatefulWidget {
@@ -92,17 +96,23 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
     }
 
     // Escuchar cambios de red
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((result) async {
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((
+      result,
+    ) async {
       final antes = _hayRed;
       setState(() => _hayRed = _tieneRed(result));
       if (!antes && _hayRed) {
         // Recuperó red: subir pendientes primero, luego refrescar
         final subidos = await SyncService.subirPendientes();
         if (subidos > 0 && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('✓ $subidos cambio(s) sincronizado(s) con el servidor'),
-            backgroundColor: Colors.green,
-          ));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '✓ $subidos cambio(s) sincronizado(s) con el servidor',
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
         }
         _cargarDatosIniciales();
       }
@@ -127,9 +137,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
       _busqueda = query.toLowerCase();
       _paquetesFiltrados = _busqueda.isEmpty
           ? List.from(_paquetes)
-          : _paquetes.where((p) =>
-              p.clienteNom.toLowerCase().contains(_busqueda) ||
-              p.telCli.contains(_busqueda)).toList();
+          : _paquetes
+                .where(
+                  (p) =>
+                      p.clienteNom.toLowerCase().contains(_busqueda) ||
+                      p.telCli.contains(_busqueda),
+                )
+                .toList();
       agruparPaquetesPorLugar();
     });
   }
@@ -137,8 +151,9 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   Future<void> _cargarLugaresDesdeDB() async {
     final data = await SupabaseService().obtenerLugares();
 
-    final soloActivosUS =
-        data.where((lugar) => lugar.statuslug && lugar.pais == 'US').toList();
+    final soloActivosUS = data
+        .where((lugar) => lugar.statuslug && lugar.pais == 'US')
+        .toList();
 
     setState(() {
       lugares = [
@@ -173,8 +188,10 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
         lugarId: lugarClave,
       );
       // Guardar en caché local para uso offline
-      final raw = await SupabaseService()
-          .obtenerPaquetesRaw(grupoId: _grupoSeleccionado, lugarId: lugarClave);
+      final raw = await SupabaseService().obtenerPaquetesRaw(
+        grupoId: _grupoSeleccionado,
+        lugarId: lugarClave,
+      );
       await LocalDbService.guardarPaquetes(raw);
     } else {
       // Sin red: usa caché local
@@ -193,9 +210,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
       _pendientes = pend;
       _paquetesFiltrados = _busqueda.isEmpty
           ? List.from(resultado)
-          : resultado.where((p) =>
-              p.clienteNom.toLowerCase().contains(_busqueda) ||
-              p.telCli.contains(_busqueda)).toList();
+          : resultado
+                .where(
+                  (p) =>
+                      p.clienteNom.toLowerCase().contains(_busqueda) ||
+                      p.telCli.contains(_busqueda),
+                )
+                .toList();
       agruparPaquetesPorLugar();
     });
   }
@@ -215,10 +236,9 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   Future<void> _cargarGruposActivos() async {
     final grupos = await SupabaseService().obtenerGruposActivos();
     setState(() {
-      _gruposDropdown = grupos.map((g) => {
-        'IdGrupo': g.idGrupo,
-        'NombreGrup': g.nombreGrup,
-      }).toList();
+      _gruposDropdown = grupos
+          .map((g) => {'IdGrupo': g.idGrupo, 'NombreGrup': g.nombreGrup})
+          .toList();
       if (grupos.isNotEmpty && _grupoSeleccionado.isEmpty) {
         _grupoSeleccionado = grupos.first.idGrupo;
         _grupoActualObj = grupos.first;
@@ -259,8 +279,10 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   Widget _datoResumen(String label, String valor) {
     return Row(
       children: [
-        Text("$label: ",
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+        Text(
+          "$label: ",
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+        ),
         Text(valor, style: const TextStyle(fontSize: 12)),
       ],
     );
@@ -277,12 +299,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
     final lugar = lugares.firstWhere(
       (l) => l.idClav == lugarId,
       orElse: () => Lugar(
-          idClav: '',
-          nombre: '',
-          color: '#CCCCCC',
-          pais: '',
-          precio: 0,
-          statuslug: true),
+        idClav: '',
+        nombre: '',
+        color: '#CCCCCC',
+        pais: '',
+        precio: 0,
+        statuslug: true,
+      ),
     );
     return hexToColor(lugar.color);
   }
@@ -291,12 +314,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
     final lugar = lugares.firstWhere(
       (l) => l.idClav == id,
       orElse: () => Lugar(
-          idClav: '',
-          nombre: '',
-          color: '#CCCCCC',
-          pais: '',
-          precio: 0,
-          statuslug: true),
+        idClav: '',
+        nombre: '',
+        color: '#CCCCCC',
+        pais: '',
+        precio: 0,
+        statuslug: true,
+      ),
     );
     return lugar.nombre;
   }
@@ -340,7 +364,7 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                   ],
                 ),
               ),
-            // Ver detalle completo
+            // Ver detalle completo - Generar PDF
             ListTile(
               leading: const Icon(Icons.receipt_long, color: Color(0xFF0094FC)),
               title: const Text('Ver detalle / Imprimir'),
@@ -378,9 +402,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
             if (_esAdmin && paquete.statusP == 3)
               ListTile(
                 leading: const Icon(Icons.verified, color: Colors.green),
-                title: const Text('Aprobar → Empaquetado',
-                    style: TextStyle(
-                        color: Colors.green, fontWeight: FontWeight.bold)),
+                title: const Text(
+                  'Aprobar → Empaquetado',
+                  style: TextStyle(
+                    color: Colors.green,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
                 subtitle: const Text('Marca como revisado y aprobado'),
                 onTap: () async {
                   Navigator.pop(context);
@@ -393,10 +421,12 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                   _cargarPaquetes();
                   _cargarResumen();
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text('✓ Paquete aprobado y empaquetado'),
-                      backgroundColor: Colors.green,
-                    ));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('✓ Paquete aprobado y empaquetado'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
                   }
                 },
               ),
@@ -432,9 +462,7 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
     // Sin red: paquetero solo puede poner Entregado
     final opcionesPermitidas = _hayRed
         ? statusMap.entries.toList()
-        : statusMap.entries
-            .where((e) => e.key == Paquete.sEntregado)
-            .toList();
+        : statusMap.entries.where((e) => e.key == Paquete.sEntregado).toList();
 
     showDialog(
       context: context,
@@ -452,16 +480,18 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: Colors.orange.shade200),
                 ),
-                child: const Row(children: [
-                  Icon(Icons.wifi_off, size: 14, color: Colors.orange),
-                  SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Sin red — solo puedes marcar como Entregado.\nSe sincronizará al recuperar conexión.',
-                      style: TextStyle(fontSize: 11, color: Colors.orange),
+                child: const Row(
+                  children: [
+                    Icon(Icons.wifi_off, size: 14, color: Colors.orange),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Sin red — solo puedes marcar como Entregado.\nSe sincronizará al recuperar conexión.',
+                        style: TextStyle(fontSize: 11, color: Colors.orange),
+                      ),
                     ),
-                  ),
-                ]),
+                  ],
+                ),
               ),
             ...opcionesPermitidas.map((entry) {
               final seleccionado = entry.key == paquete.statusP;
@@ -477,7 +507,10 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                   Navigator.pop(ctx);
                   if (_hayRed) {
                     await SupabaseService().cambiarStatusPaquete(
-                      paquete.idPaq, paquete.grupoId, entry.key);
+                      paquete.idPaq,
+                      paquete.grupoId,
+                      entry.key,
+                    );
                   } else {
                     // Guardar en cola local
                     await LocalDbService.encolarCambioStatus(
@@ -486,10 +519,14 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                       nuevoStatus: entry.key,
                     );
                     if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                        content: Text('Cambio guardado — se sincronizará con red'),
-                        backgroundColor: Colors.orange,
-                      ));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Cambio guardado — se sincronizará con red',
+                          ),
+                          backgroundColor: Colors.orange,
+                        ),
+                      );
                     }
                   }
                   _cargarPaquetes();
@@ -548,8 +585,10 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
             ),
             Padding(
               padding: const EdgeInsets.all(8.0),
-              child: Text('${fotos.length} foto(s) — desliza para ver más',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              child: Text(
+                '${fotos.length} foto(s) — desliza para ver más',
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
             ),
           ],
         ),
@@ -594,94 +633,98 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
           top: BorderSide(color: Colors.grey.shade200),
         ),
       ),
-      child: Row(children: [
-        // Indicador de red
-        Icon(
-          _hayRed ? Icons.wifi : Icons.wifi_off,
-          size: 14,
-          color: _hayRed ? Colors.green : Colors.red,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          horaTexto,
-          style: TextStyle(
-            fontSize: 11,
-            color: _hayRed ? Colors.black54 : Colors.red,
-            fontWeight: _hayRed ? FontWeight.normal : FontWeight.bold,
+      child: Row(
+        children: [
+          // Indicador de red
+          Icon(
+            _hayRed ? Icons.wifi : Icons.wifi_off,
+            size: 14,
+            color: _hayRed ? Colors.green : Colors.red,
           ),
-        ),
-        // Chip Modo Bodega si está activo
-        if (bodegaActiva) ...[
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: porVencer
-                  ? Colors.orange.shade50
-                  : Colors.green.shade50,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: porVencer ? Colors.orange : Colors.green,
-              ),
+          const SizedBox(width: 4),
+          Text(
+            horaTexto,
+            style: TextStyle(
+              fontSize: 11,
+              color: _hayRed ? Colors.black54 : Colors.red,
+              fontWeight: _hayRed ? FontWeight.normal : FontWeight.bold,
             ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(
-                Icons.warehouse,
-                size: 12,
-                color: porVencer ? Colors.orange : Colors.green,
-              ),
-              const SizedBox(width: 3),
-              Text(
-                porVencer
-                    ? 'Bodega · ${minBodega}m ⚠'
-                    : 'Bodega · auto 30s',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold,
+          ),
+          // Chip Modo Bodega si está activo
+          if (bodegaActiva) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: porVencer ? Colors.orange.shade50 : Colors.green.shade50,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
                   color: porVencer ? Colors.orange : Colors.green,
                 ),
               ),
-            ]),
-          ),
-        ],
-        const Spacer(),
-        // Badge pendientes offline
-        if (_pendientes > 0)
-          Container(
-            margin: const EdgeInsets.only(right: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: Colors.orange,
-              borderRadius: BorderRadius.circular(10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.warehouse,
+                    size: 12,
+                    color: porVencer ? Colors.orange : Colors.green,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    porVencer
+                        ? 'Bodega · ${minBodega}m ⚠'
+                        : 'Bodega · auto 30s',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      color: porVencer ? Colors.orange : Colors.green,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            child: Text(
-              '$_pendientes pendiente${_pendientes > 1 ? 's' : ''}',
-              style: const TextStyle(
+          ],
+          const Spacer(),
+          // Badge pendientes offline
+          if (_pendientes > 0)
+            Container(
+              margin: const EdgeInsets.only(right: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.orange,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                '$_pendientes pendiente${_pendientes > 1 ? 's' : ''}',
+                style: const TextStyle(
                   fontSize: 10,
                   color: Colors.white,
-                  fontWeight: FontWeight.bold),
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
-          ),
 
-        // Botón mini de refresh
-        InkWell(
-          onTap: _hayRed
-              ? () {
-                  _cargarResumen();
-                  _cargarPaquetes();
-                }
-              : null,
-          borderRadius: BorderRadius.circular(6),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(
-              Icons.refresh,
-              size: 18,
-              color: _hayRed ? const Color(0xFF0094FC) : Colors.grey.shade400,
+          // Botón mini de refresh
+          InkWell(
+            onTap: _hayRed
+                ? () {
+                    _cargarResumen();
+                    _cargarPaquetes();
+                  }
+                : null,
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.refresh,
+                size: 18,
+                color: _hayRed ? const Color(0xFF0094FC) : Colors.grey.shade400,
+              ),
             ),
           ),
-        ),
-      ]),
+        ],
+      ),
     );
   }
 
@@ -750,16 +793,18 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                     ),
                     value: _lugarSeleccionado,
                     items: lugares
-                        .where((lugar) =>
-                            lugar.statuslug &&
-                            lugar.pais == 'US') // solo activos y país US
-                        .map((lugar) => DropdownMenuItem<Lugar>(
-                              value: lugar,
-                              child: Text(
-                                lugar.nombre,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ))
+                        .where(
+                          (lugar) => lugar.statuslug && lugar.pais == 'US',
+                        ) // solo activos y país US
+                        .map(
+                          (lugar) => DropdownMenuItem<Lugar>(
+                            value: lugar,
+                            child: Text(
+                              lugar.nombre,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        )
                         .toList(),
                     onChanged: (Lugar? value) {
                       setState(() {
@@ -804,9 +849,12 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                       : null,
                   isDense: true,
                   contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 8),
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
                   border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
                 ),
               ),
             ),
@@ -815,23 +863,33 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
               children: [
                 Expanded(
                   child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(vertical: 2, horizontal: 5),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 2,
+                      horizontal: 5,
+                    ),
                     color: getColorContainer(), // 👈 dinámico
                     child: Row(
                       children: [
                         Expanded(
                           child: _datoResumen(
-                              "Paquetes", resumen['cantidad'].toString()),
+                            "Paquetes",
+                            resumen['cantidad'].toString(),
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                            child: _datoResumen(
-                                "Peso", resumen['peso'].toString())),
+                          child: _datoResumen(
+                            "Peso",
+                            resumen['peso'].toString(),
+                          ),
+                        ),
                         const SizedBox(width: 8),
                         Expanded(
-                            child: _datoResumen(
-                                "Total ", resumen['total'].toString())),
+                          child: _datoResumen(
+                            "Total ",
+                            resumen['total'].toString(),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -855,7 +913,9 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                         child: Text(
                           obtenerNombreLugar(lugarId),
                           style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 16),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
                         ),
                       ),
                       GridView.builder(
@@ -864,15 +924,16 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                         itemCount: paquetesLugar.length,
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          childAspectRatio: 3,
-                          crossAxisSpacing: 10,
-                          mainAxisSpacing: 1,
-                        ),
+                              crossAxisCount: 2,
+                              childAspectRatio: 3,
+                              crossAxisSpacing: 10,
+                              mainAxisSpacing: 1,
+                            ),
                         itemBuilder: (_, index) {
                           final paquete = paquetesLugar[index];
-                          final enEdicion =
-                              paquete.estaEditandose(miUserId: _miUserId);
+                          final enEdicion = paquete.estaEditandose(
+                            miUserId: _miUserId,
+                          );
                           return Card(
                             color: color,
                             shape: RoundedRectangleBorder(
@@ -885,7 +946,9 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                                   _mostrarOpcionesPaquete(context, paquete),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                    horizontal: 4, vertical: 4),
+                                  horizontal: 4,
+                                  vertical: 4,
+                                ),
                                 child: Column(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
@@ -905,11 +968,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                                           ),
                                         ),
                                         const SizedBox(width: 4),
-                                        Text(paquete.idPaq,
-                                            style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              color: Colors.white,
-                                            )),
+                                        Text(
+                                          paquete.idPaq,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.white,
+                                          ),
+                                        ),
                                       ],
                                     ),
                                     const SizedBox(height: 2),
@@ -921,15 +986,17 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                                           child: InkWell(
                                             onTap: () {
                                               final uri = Uri(
-                                                  scheme: 'tel',
-                                                  path: paquete.telCli);
+                                                scheme: 'tel',
+                                                path: paquete.telCli,
+                                              );
                                               launchUrl(uri);
                                             },
                                             child: Text(
                                               paquete.telCli,
                                               style: const TextStyle(
-                                                  fontSize: 11,
-                                                  color: Colors.lightBlueAccent),
+                                                fontSize: 11,
+                                                color: Colors.lightBlueAccent,
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -937,20 +1004,26 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                                         if ((paquete.fotsPaq ?? '')
                                             .trim()
                                             .isNotEmpty)
-                                          const Icon(Icons.camera_alt,
-                                              size: 14, color: Colors.white),
+                                          const Icon(
+                                            Icons.camera_alt,
+                                            size: 14,
+                                            color: Colors.white,
+                                          ),
                                         const SizedBox(width: 2),
                                         // Icono bloqueo
                                         if (enEdicion)
-                                          const Icon(Icons.lock,
-                                              size: 14, color: Colors.orange),
+                                          const Icon(
+                                            Icons.lock,
+                                            size: 14,
+                                            color: Colors.orange,
+                                          ),
                                         const SizedBox(width: 2),
                                         Text(
-                                          statusMap[paquete.statusP] ??
-                                              '?',
+                                          statusMap[paquete.statusP] ?? '?',
                                           style: const TextStyle(
-                                              fontSize: 10,
-                                              color: Colors.white70),
+                                            fontSize: 10,
+                                            color: Colors.white70,
+                                          ),
                                           overflow: TextOverflow.ellipsis,
                                           maxLines: 1,
                                         ),
@@ -969,10 +1042,167 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                   );
                 }).toList(),
               ),
-            )
+            ),
           ],
         ),
       ),
     );
+  }
+
+  // ── Generar PDF de paquete individual ─────────────────────────
+  Future<void> _generarPdfPaquete(Paquete paquete) async {
+    try {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Generando PDF...')));
+
+      final pdf = pw.Document();
+      final nombreLugar = obtenerNombreLugar(paquete.lugarId);
+
+      // Construir página
+      pdf.addPage(
+        pw.Page(
+          build: (pw.Context context) {
+            return pw.Column(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                // Encabezado
+                pw.Text(
+                  'MEX EXPRESS',
+                  style: pw.TextStyle(
+                    fontSize: 18,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.SizedBox(height: 10),
+
+                // Info general
+                pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          'Clave: ${paquete.idPaq}',
+                          style: const pw.TextStyle(fontSize: 10),
+                        ),
+                        pw.Text(
+                          'Lugar: $nombreLugar',
+                          style: const pw.TextStyle(fontSize: 10),
+                        ),
+                      ],
+                    ),
+                    pw.Text(
+                      '${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}',
+                      style: const pw.TextStyle(fontSize: 10),
+                    ),
+                  ],
+                ),
+                pw.SizedBox(height: 15),
+
+                // Destinatario
+                pw.Text(
+                  'DESTINATARIO',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Text(
+                  paquete.clienteNom,
+                  style: const pw.TextStyle(fontSize: 10),
+                ),
+                pw.Text(
+                  paquete.telCli,
+                  style: const pw.TextStyle(fontSize: 10),
+                ),
+                pw.Text(
+                  paquete.clienteDir,
+                  style: const pw.TextStyle(fontSize: 10),
+                ),
+                pw.SizedBox(height: 15),
+
+                // Remitente
+                pw.Text(
+                  'REMITENTE',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                pw.Text(
+                  paquete.nombreEnvia,
+                  style: const pw.TextStyle(fontSize: 10),
+                ),
+                pw.Text(
+                  paquete.telEnvia,
+                  style: const pw.TextStyle(fontSize: 10),
+                ),
+                pw.SizedBox(height: 15),
+
+                // Productos
+                pw.Text(
+                  'PRODUCTOS',
+                  style: pw.TextStyle(
+                    fontSize: 11,
+                    fontWeight: pw.FontWeight.bold,
+                  ),
+                ),
+                if (paquete.productos != null &&
+                    (paquete.productos as List).isNotEmpty)
+                  pw.Text(
+                    (paquete.productos as List)
+                        .map((p) {
+                          final cant = p['cantidad'] ?? 1;
+                          final nom = p['nombre'] ?? '';
+                          return '$cant x $nom';
+                        })
+                        .join(', '),
+                    style: const pw.TextStyle(fontSize: 9),
+                  )
+                else
+                  pw.Text(
+                    'Sin productos',
+                    style: const pw.TextStyle(fontSize: 9),
+                  ),
+                pw.SizedBox(height: 10),
+
+                // Info adicional
+                pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text(
+                      'Peso: ${paquete.peso} libras',
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                    pw.Text(
+                      'Total: \$${paquete.total.toStringAsFixed(2)}',
+                      style: const pw.TextStyle(fontSize: 9),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      );
+
+      // Usar PdfService
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      await PdfService.generarYAbrirPdf(
+        pdf: pdf,
+        nombreArchivo: 'paquete_${paquete.idPaq}_$timestamp',
+      );
+
+      // Limpiar PDFs antiguos
+      PdfService.limpiarPdfsAntiguos();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 }

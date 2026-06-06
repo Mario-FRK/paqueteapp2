@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:paqueteapp/models/ClientesModel.dart';
+import 'package:paqueteapp/models/LugarModel.dart';
 import 'package:paqueteapp/services/local_db_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 
@@ -17,6 +19,7 @@ class _ClientesScreenState extends State<ClientesScreen> {
   bool _sincronizando = false;
   DateTime? _ultimaSync;
   int _total = 0;
+  List<Lugar> _lugares = [];
 
   final _searchCtrl = TextEditingController();
   String _busqueda = '';
@@ -37,6 +40,11 @@ class _ClientesScreenState extends State<ClientesScreen> {
 
   Future<void> _iniciar() async {
     setState(() => _cargando = true);
+    // Cargar lugares
+    try {
+      _lugares = await SupabaseService().obtenerLugares();
+    } catch (_) {}
+
     // Auto-sync si han pasado más de 3 días
     final necesita = await LocalDbService.necesitaSync(
       'clientes_sync',
@@ -107,6 +115,15 @@ class _ClientesScreenState extends State<ClientesScreen> {
     final dirCtrl = TextEditingController(
       text: clienteExistente?['Direccion'] ?? '',
     );
+    Lugar? lugarSeleccionado;
+    try {
+      final clavDest = clienteExistente?['ClavDest'] ?? '';
+      if (clavDest.isNotEmpty) {
+        lugarSeleccionado =
+            _lugares.firstWhere((l) => l.idClav == clavDest);
+      }
+    } catch (_) {}
+
     final formKey = GlobalKey<FormState>();
     bool guardando = false;
 
@@ -193,6 +210,24 @@ class _ClientesScreenState extends State<ClientesScreen> {
                   validator: (v) =>
                       (v == null || v.trim().isEmpty) ? 'Requerida' : null,
                 ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<Lugar>(
+                  decoration: const InputDecoration(
+                    labelText: 'Destino / Lugar',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    prefixIcon: Icon(Icons.place_outlined, size: 18),
+                  ),
+                  value: lugarSeleccionado,
+                  items: _lugares
+                      .where((l) => l.statuslug && l.pais == 'US')
+                      .map((l) => DropdownMenuItem<Lugar>(
+                            value: l,
+                            child: Text(l.nombre),
+                          ))
+                      .toList(),
+                  onChanged: (val) => setS(() => lugarSeleccionado = val),
+                ),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
@@ -210,7 +245,7 @@ class _ClientesScreenState extends State<ClientesScreen> {
                                       Cliente(
                                         ClienId: '',
                                         ClienNomb: nombreCtrl.text.trim(),
-                                        ClienLug: '',
+                                        ClienLug: lugarSeleccionado?.idClav ?? '',
                                         ClienDir: dirCtrl.text.trim(),
                                         ClienTel: telCtrl.text,
                                       ),
@@ -219,7 +254,7 @@ class _ClientesScreenState extends State<ClientesScreen> {
                                   await LocalDbService.upsertCliente({
                                     'idClien': id,
                                     'Nombre': nombreCtrl.text.trim(),
-                                    'ClavDest': '',
+                                    'ClavDest': lugarSeleccionado?.idClav ?? '',
                                     'Direccion': dirCtrl.text.trim(),
                                     'Telefono': telCtrl.text,
                                   });
@@ -235,6 +270,7 @@ class _ClientesScreenState extends State<ClientesScreen> {
                                   ...clienteExistente,
                                   'Nombre': nombreCtrl.text.trim(),
                                   'Direccion': dirCtrl.text.trim(),
+                                  'ClavDest': lugarSeleccionado?.idClav ?? clienteExistente['ClavDest'] ?? '',
                                 });
                               }
                               if (ctx.mounted) Navigator.pop(ctx, true);
@@ -488,15 +524,35 @@ class _ClientesScreenState extends State<ClientesScreen> {
                               ],
                             ],
                           ),
-                          trailing: IconButton(
-                            icon: const Icon(
-                              Icons.edit_outlined,
-                              size: 18,
-                              color: Colors.black38,
+                          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                            IconButton(
+                              icon: const Icon(
+                                Icons.call_outlined,
+                                size: 18,
+                                color: Colors.green,
+                              ),
+                              tooltip: 'Llamar',
+                              onPressed: () {
+                                final tel = c['Telefono'] as String?;
+                                if (tel != null && tel.isNotEmpty) {
+                                  launchUrl(Uri(
+                                    scheme: 'tel',
+                                    path: tel,
+                                  ));
+                                }
+                              },
                             ),
-                            onPressed: () =>
-                                _mostrarFormulario(clienteExistente: c),
-                          ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.edit_outlined,
+                                size: 18,
+                                color: Colors.black38,
+                              ),
+                              tooltip: 'Editar',
+                              onPressed: () =>
+                                  _mostrarFormulario(clienteExistente: c),
+                            ),
+                          ]),
                           onTap: () => _mostrarFormulario(clienteExistente: c),
                         ),
                       );
