@@ -1,11 +1,14 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:paqueteapp/pages/AdminPage.dart';
 import 'package:paqueteapp/pages/MenuIni.dart';
+import 'package:paqueteapp/pages/MonitorScreen.dart';
 import 'package:paqueteapp/pages/NuevoPaq.dart';
 import 'package:paqueteapp/pages/PaquetesAdmin.dart';
 import 'package:paqueteapp/pages/loandingpage.dart';
 import '../providers/preferen_usr.dart';
 import '../services/supabase_service.dart';
+import '../services/sync_service.dart';
 
 class HomeScreen extends StatefulWidget {
   @override
@@ -41,6 +44,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _initializePagesAndNavigationItems();
 
+    // Sincronizar datos offline
+    SyncService.sincronizarPaquetes().catchError((_) => SyncResult(paquetes: 0, grupos: 0));
+
     setState(() {
       _isLoading = false;
     });
@@ -74,6 +80,17 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     });
+
+    // Monitor en vivo: en web para todos; en móvil/tablet solo no-Paqueteros
+    if (kIsWeb || _userType != 'Paquetero') {
+      _paginas.add(const MonitorScreen());
+      _navigationItems.add(
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.monitor_heart_outlined),
+          label: 'Monitor',
+        ),
+      );
+    }
 
     // Agregar páginas e ítems adicionales según el tipo de usuario
     if (_userType != 'Paquetero') {
@@ -117,8 +134,19 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
+      // En tablet/web el contenido no se estira a todo lo ancho: se centra
+      // con un máximo de 900 px (en teléfono no cambia nada).
       body: _paginas.isNotEmpty
-          ? _paginas[_paginaActual]
+          ? Center(
+              child: ConstrainedBox(
+                // El monitor (tabla) usa todo el ancho; el resto se limita
+                constraints: BoxConstraints(
+                    maxWidth: _paginas[_paginaActual] is MonitorScreen
+                        ? double.infinity
+                        : 900),
+                child: _paginas[_paginaActual],
+              ),
+            )
           : const Center(child: CircularProgressIndicator()),
       bottomNavigationBar: BottomNavigationBar(
         selectedItemColor: const Color.fromARGB(255, 0, 0, 0),

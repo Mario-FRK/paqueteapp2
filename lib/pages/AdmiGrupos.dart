@@ -2,7 +2,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:paqueteapp/models/GruposModel.dart';
+import 'package:paqueteapp/services/supabase_config.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 class GruposScreen extends StatefulWidget {
   @override
@@ -16,6 +18,7 @@ class _GruposScreenState extends State<GruposScreen>
   final _nombreController = TextEditingController();
   DateTime? _fechaInicio;
   DateTime? _fechaFin;
+  String _destino = 'US';
   String _claveGenerada = '';
   bool _guardando = false;
 
@@ -37,10 +40,42 @@ class _GruposScreenState extends State<GruposScreen>
     _bodegaTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       _verificarVencimientoBodega();
     });
+    // Tiempo real: si otro usuario (o el servidor al vencer las 5 h) cambia un
+    // viaje, la lista y el chip de bodega se actualizan solos.
+    _canal = SupabaseConfig.client
+        .channel('grupos-admin')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'Grupos',
+          callback: (_) {
+            _debounceRt?.cancel();
+            _debounceRt = Timer(const Duration(milliseconds: 600), () async {
+              if (!mounted) return;
+              final r = await Future.wait([
+                SupabaseService().obtenerGruposActivos(),
+                SupabaseService().obtenerGruposHistorico(),
+              ]);
+              if (mounted) {
+                setState(() {
+                  _activos = r[0];
+                  _historico = r[1];
+                });
+              }
+            });
+          },
+        )
+        .subscribe();
   }
+
+  RealtimeChannel? _canal;
+  Timer? _debounceRt;
 
   @override
   void dispose() {
+    _debounceRt?.cancel();
+    final canal = _canal;
+    if (canal != null) SupabaseConfig.client.removeChannel(canal);
     _tabController.dispose();
     _bodegaTimer?.cancel();
     _claveController.dispose();
@@ -186,7 +221,7 @@ class _GruposScreenState extends State<GruposScreen>
     ];
     final anio = (_fechaInicio!.year % 100).toString().padLeft(2, '0');
     final mes = meses[_fechaInicio!.month - 1];
-    final letras = _claveController.text.toUpperCase().padRight(3, 'X');
+    final letras = _claveController.text.toUpperCase().padRight(4, 'X');
     setState(() => _claveGenerada = '$anio$mes$letras');
   }
 
@@ -200,6 +235,7 @@ class _GruposScreenState extends State<GruposScreen>
       final nuevo = Grupo(
         idGrupo: _claveGenerada,
         nombreGrup: _nombreController.text.trim(),
+        destino: _destino,
         fechIni: _fechaInicio!,
         fechFin: _fechaFin!,
         status: 1,
@@ -292,6 +328,48 @@ class _GruposScreenState extends State<GruposScreen>
   }
 
   // ─── WIDGETS ──────────────────────────────────────────────────
+
+  /// Cambia el destino (MX/US) solo si el viaje aún no tiene paquetes:
+  /// con paquetes, sus lugares serían del país equivocado.
+  Future<void> _cambiarDestino(Grupo grupo) async {
+    final svc = SupabaseService();
+    final msg = ScaffoldMessenger.of(context);
+    try {
+      final n = await svc.contarPaquetesDeGrupo(grupo.idGrupo);
+      if (n > 0) {
+        msg.showSnackBar(SnackBar(
+          content: Text(
+              'No se puede cambiar el destino: "${grupo.nombreGrup}" ya tiene $n paquete(s).'),
+          backgroundColor: Colors.orange,
+        ));
+        return;
+      }
+      if (!mounted) return;
+      final nuevo = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text('Destino de "${grupo.nombreGrup}"'),
+          children: [
+            for (final d in const ['US', 'MX'])
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, d),
+                child: Text(
+                    '${d == 'US' ? 'Estados Unidos (US)' : 'México (MX)'}'
+                    '${d == grupo.destino ? '  ✓' : ''}'),
+              ),
+          ],
+        ),
+      );
+      if (nuevo == null || nuevo == grupo.destino) return;
+      await svc.cambiarDestinoGrupo(grupo.idGrupo, nuevo);
+      await _cargarTodo();
+    } catch (e) {
+      msg.showSnackBar(SnackBar(
+        content: Text('No se pudo cambiar el destino: $e'),
+        backgroundColor: Colors.red,
+      ));
+    }
+  }
 
   Widget _chipBodega(Grupo grupo) {
     return GestureDetector(
@@ -393,9 +471,32 @@ class _GruposScreenState extends State<GruposScreen>
                     ),
                   ]),
                   const SizedBox(height: 2),
-                  Text('ID: ${grupo.idGrupo}',
-                      style: const TextStyle(
-                          fontSize: 11, color: Colors.black38)),
+                  Row(children: [
+                    Text('ID: ${grupo.idGrupo}',
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.black38)),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      onTap: activo ? () => _cambiarDestino(grupo) : null,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.blue.shade200),
+                        ),
+                        child: Text(
+                          grupo.destino == 'US' ? '→ US' : '→ MX',
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.blue.shade800),
+                        ),
+                      ),
+                    ),
+                  ]),
                 ],
               ),
             ),
@@ -539,14 +640,14 @@ class _GruposScreenState extends State<GruposScreen>
                       child: TextFormField(
                         controller: _claveController,
                         decoration: const InputDecoration(
-                          labelText: 'Clave (3 letras)',
+                          labelText: 'Clave (hasta 4: letras o números)',
                           isDense: true,
                           border: OutlineInputBorder(),
                         ),
                         inputFormatters: [
-                          LengthLimitingTextInputFormatter(3),
+                          LengthLimitingTextInputFormatter(4),
                           FilteringTextInputFormatter.allow(
-                              RegExp(r'[a-zA-Z]')),
+                              RegExp(r'[a-zA-Z0-9]')),
                         ],
                         textCapitalization: TextCapitalization.characters,
                         validator: (v) =>
@@ -595,6 +696,20 @@ class _GruposScreenState extends State<GruposScreen>
                       ),
                     ),
                   ]),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    value: _destino,
+                    decoration: const InputDecoration(
+                      labelText: 'Destino',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'MX', child: Text('México (MX)')),
+                      DropdownMenuItem(value: 'US', child: Text('Estados Unidos (US)')),
+                    ],
+                    onChanged: (value) => setState(() => _destino = value ?? 'US'),
+                  ),
                   const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,

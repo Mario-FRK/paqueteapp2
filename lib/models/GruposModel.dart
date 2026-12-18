@@ -1,6 +1,7 @@
 class Grupo {
   final String idGrupo;
   final String nombreGrup;
+  final String destino; // MX o US
   final DateTime fechIni;
   final DateTime fechFin;
   final int status;
@@ -11,6 +12,7 @@ class Grupo {
   Grupo({
     required this.idGrupo,
     required this.nombreGrup,
+    required this.destino,
     required this.fechIni,
     required this.fechFin,
     required this.status,
@@ -23,6 +25,7 @@ class Grupo {
     return Grupo(
       idGrupo: map['IdGrupo'] ?? '',
       nombreGrup: map['NombreGrup'] ?? '',
+      destino: map['destino'] ?? 'US',
       fechIni: DateTime.parse(map['FechIni']),
       fechFin: DateTime.parse(map['FechFin']),
       status: map['status'] ?? 0,
@@ -38,6 +41,7 @@ class Grupo {
     return {
       'IdGrupo': idGrupo,
       'NombreGrup': nombreGrup,
+      'destino': destino,
       'FechIni': fechIni.toIso8601String(),
       'FechFin': fechFin.toIso8601String(),
       'status': status,

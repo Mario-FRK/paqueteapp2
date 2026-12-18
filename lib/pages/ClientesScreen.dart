@@ -220,10 +220,10 @@ class _ClientesScreenState extends State<ClientesScreen> {
                   ),
                   value: lugarSeleccionado,
                   items: _lugares
-                      .where((l) => l.statuslug && l.pais == 'US')
+                      .where((l) => l.statuslug)
                       .map((l) => DropdownMenuItem<Lugar>(
                             value: l,
-                            child: Text(l.nombre),
+                            child: Text('${l.nombre} (${l.pais})'),
                           ))
                       .toList(),
                   onChanged: (val) => setS(() => lugarSeleccionado = val),

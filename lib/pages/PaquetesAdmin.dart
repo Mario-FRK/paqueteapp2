@@ -14,6 +14,8 @@ import 'package:paqueteapp/services/local_db_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 import 'package:paqueteapp/services/sync_service.dart';
 import 'package:paqueteapp/services/pdf_service.dart';
+import 'package:paqueteapp/services/supabase_config.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class PaquetesAdmin extends StatefulWidget {
@@ -54,30 +56,92 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   DateTime? _ultimaActualizacion;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Grupo? _grupoActualObj;
+  List<Grupo> _grupos = [];
+
+  /// País de destino del viaje seleccionado ('US' si aún no hay viaje).
+  String get _paisDestino => _grupoActualObj?.destino ?? 'US';
   Timer? _autoRefreshTimer;
   int _pendientes = 0; // cambios offline pendientes de sync
+
+  // Tiempo real (Supabase Realtime)
+  RealtimeChannel? _canal;
+  Timer? _debounceRealtime;
+  bool _realtimeActivo = false;
 
   @override
   void initState() {
     super.initState();
     _cargarMiUsuario();
     _iniciarConectividad();
+    _suscribirRealtime();
   }
 
   @override
   void dispose() {
     _connectivitySub?.cancel();
     _autoRefreshTimer?.cancel();
+    _debounceRealtime?.cancel();
+    final canal = _canal;
+    if (canal != null) SupabaseConfig.client.removeChannel(canal);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  /// Escucha cambios en Paquetes y Grupos. Cualquier cambio de otro usuario
+  /// (nuevo paquete, cambio de status, modo bodega on/off) refresca la lista
+  /// en ~1 s sin tener que esperar al temporizador.
+  void _suscribirRealtime() {
+    final client = SupabaseConfig.client;
+    _canal = client
+        .channel('paquetes-admin')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'Paquetes',
+          callback: (payload) {
+            final g = (payload.newRecord['GrupoId'] ??
+                payload.oldRecord['GrupoId'])
+                ?.toString();
+            // Ignora cambios de otros viajes
+            if (g != null && g != _grupoSeleccionado) return;
+            _programarRefrescoRealtime(recargarGrupos: false);
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'Grupos',
+          callback: (_) => _programarRefrescoRealtime(recargarGrupos: true),
+        )
+        .subscribe((status, _) {
+          if (!mounted) return;
+          setState(() => _realtimeActivo = status == RealtimeSubscribeStatus.subscribed);
+          _actualizarAutoRefresh();
+        });
+  }
+
+  void _programarRefrescoRealtime({required bool recargarGrupos}) {
+    _debounceRealtime?.cancel();
+    // Junta ráfagas de cambios (p. ej. varios ítems seguidos) en un solo refresco
+    _debounceRealtime = Timer(const Duration(milliseconds: 800), () async {
+      if (!mounted || !_hayRed || _grupoSeleccionado.isEmpty) return;
+      if (recargarGrupos) await _cargarGruposActivos();
+      if (!mounted) return;
+      _cargarPaquetes();
+      _cargarResumen();
+      _actualizarAutoRefresh();
+    });
   }
 
   void _actualizarAutoRefresh() {
     _autoRefreshTimer?.cancel();
     final bodegaActiva = _grupoActualObj?.modoBodega ?? false;
     if (bodegaActiva && _hayRed) {
-      // En modo bodega: refresh cada 30 segundos
-      _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      // Con Realtime activo el timer es solo un respaldo (60 s);
+      // si el canal se cayó, vuelve a los 30 s de antes.
+      final intervalo =
+          _realtimeActivo ? const Duration(seconds: 60) : const Duration(seconds: 30);
+      _autoRefreshTimer = Timer.periodic(intervalo, (_) {
         if (mounted && _hayRed) {
           _cargarPaquetes();
           _cargarResumen();
@@ -151,9 +215,9 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   Future<void> _cargarLugaresDesdeDB() async {
     final data = await SupabaseService().obtenerLugares();
 
-    final soloActivosUS = data
-        .where((lugar) => lugar.statuslug && lugar.pais == 'US')
-        .toList();
+    // Se guardan los lugares activos de ambos países; el selector filtra por
+    // el destino del viaje elegido (ver _paisDestino).
+    final soloActivosUS = data.where((lugar) => lugar.statuslug).toList();
 
     setState(() {
       lugares = [
@@ -236,6 +300,7 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
   Future<void> _cargarGruposActivos() async {
     final grupos = await SupabaseService().obtenerGruposActivos();
     setState(() {
+      _grupos = grupos;
       _gruposDropdown = grupos
           .map((g) => {'IdGrupo': g.idGrupo, 'NombreGrup': g.nombreGrup})
           .toList();
@@ -243,10 +308,13 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
         _grupoSeleccionado = grupos.first.idGrupo;
         _grupoActualObj = grupos.first;
       } else if (_grupoSeleccionado.isNotEmpty) {
-        _grupoActualObj = grupos.firstWhere(
-          (g) => g.idGrupo == _grupoSeleccionado,
-          orElse: () => grupos.isNotEmpty ? grupos.first : grupos.first,
-        );
+        // Si ya no hay viajes activos (o el seleccionado se cerró) no se rompe
+        _grupoActualObj = grupos.isEmpty
+            ? null
+            : grupos.firstWhere(
+                (g) => g.idGrupo == _grupoSeleccionado,
+                orElse: () => grupos.first,
+              );
       }
     });
   }
@@ -769,7 +837,12 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                     onChanged: (valor) {
                       setState(() {
                         _grupoSeleccionado = valor!;
-                        print('Seleccionado: $_grupoSeleccionado');
+                        for (final g in _grupos) {
+                          if (g.idGrupo == valor) _grupoActualObj = g;
+                        }
+                        // Otro viaje puede tener otro destino: vuelve a "Todos"
+                        if (lugares.isNotEmpty) _lugarSeleccionado = lugares.first;
+                        _actualizarAutoRefresh();
                         _cargarResumen();
                         _cargarPaquetes();
                       });
@@ -794,8 +867,10 @@ class _PaquetesAdminState extends State<PaquetesAdmin> {
                     value: _lugarSeleccionado,
                     items: lugares
                         .where(
-                          (lugar) => lugar.statuslug && lugar.pais == 'US',
-                        ) // solo activos y país US
+                          (lugar) =>
+                              lugar.idClav == 'TODOS' ||
+                              (lugar.statuslug && lugar.pais == _paisDestino),
+                        ) // activos y del país de destino del viaje
                         .map(
                           (lugar) => DropdownMenuItem<Lugar>(
                             value: lugar,

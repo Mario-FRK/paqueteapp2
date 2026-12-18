@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +21,9 @@ class CompletarPaq extends StatefulWidget {
 class _CompletarPaqState extends State<CompletarPaq> {
   late Paquete _paqueteEditando;
   List<Map<String, dynamic>> _productos = [];
+  // Id estable por renglón: evita que los TextFormField reutilicen el texto
+  // de otro renglón al insertar/borrar artículos (no se guarda en la BD).
+  int _uidSeq = 0;
   List<String> imagenesExistentes = [];
   List<XFile> imagenesNuevas = [];
   final ImagePicker _picker = ImagePicker();
@@ -55,6 +59,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
 
     _productos = (widget.paquete.productos ?? []).map<Map<String, dynamic>>((p) {
       return {
+        'uid': _uidSeq++,
         'cantidad': p['cantidad'] ?? 0,
         'nombre': p['nombre'] ?? '',
         'precio': (p['precio'] ?? 0).toDouble(),
@@ -340,7 +345,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
                   borderRadius: BorderRadius.circular(12),
                   image: DecorationImage(
                     image: esNueva
-                        ? FileImage(File((foto['objeto'] as XFile).path))
+                        ? (kIsWeb ? NetworkImage((foto['objeto'] as XFile).path) as ImageProvider : FileImage(File((foto['objeto'] as XFile).path)))
                         : NetworkImage(foto['objeto'] as String)
                             as ImageProvider,
                     fit: BoxFit.cover,
@@ -877,6 +882,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
                       const Spacer(),
                       TextButton.icon(
                         onPressed: () => setState(() => _productos.insert(0, {
+                              'uid': _uidSeq++,
                               'cantidad': 1,
                               'nombre': '',
                               'precio': 0.0,
@@ -903,6 +909,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
                           final pr = (p['precio'] ?? 0.0) as num;
                           p['total'] = (c * pr).toDouble();
                           return Container(
+                            key: ValueKey(p['uid']),
                             decoration: BoxDecoration(
                               border: i > 0
                                   ? const Border(

@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:printing/printing.dart';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_file/open_file.dart';
@@ -14,6 +17,12 @@ class PdfService {
     required pw.Document pdf,
     required String nombreArchivo, // ej: "reportes_completo"
   }) async {
+    if (kIsWeb) {
+      // En navegador no hay sistema de archivos: se descarga el PDF.
+      await Printing.sharePdf(
+          bytes: await pdf.save(), filename: '$nombreArchivo.pdf');
+      return;
+    }
     try {
       final tempDir = await _getTemporaryDirectory();
       final pdfPath = '${tempDir.path}/$nombreArchivo.pdf';
@@ -43,6 +52,11 @@ class PdfService {
     required List<int> bytes,
     required String nombreArchivo,
   }) async {
+    if (kIsWeb) {
+      await Printing.sharePdf(
+          bytes: Uint8List.fromList(bytes), filename: '$nombreArchivo.pdf');
+      return;
+    }
     try {
       final tempDir = await _getTemporaryDirectory();
       final pdfPath = '${tempDir.path}/$nombreArchivo.pdf';
@@ -69,6 +83,7 @@ class PdfService {
 
   // Limpia archivos PDF antiguos de la carpeta temporal (más de 1 hora)
   static Future<void> limpiarPdfsAntiguos() async {
+    if (kIsWeb) return;
     try {
       final tempDir = await _getTemporaryDirectory();
       final directory = Directory(tempDir.path);
@@ -97,6 +112,7 @@ class PdfService {
 
   // Obtiene la ruta del último PDF generado
   static Future<String?> obtenerUltimoPdf() async {
+    if (kIsWeb) return null;
     try {
       final tempDir = await _getTemporaryDirectory();
       final directory = Directory(tempDir.path);

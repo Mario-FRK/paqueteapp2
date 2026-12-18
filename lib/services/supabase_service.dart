@@ -22,31 +22,45 @@ class SupabaseService {
   User? getCurrentUser() => supabase.auth.currentUser;
 
   Future<bool> login(String email, String password) async {
+    // Cada paso lanza un mensaje distinto para saber QUÉ falló (antes todo
+    // se mostraba como "credenciales inválidas").
+    final AuthResponse authResponse;
     try {
-      final authResponse = await supabase.auth.signInWithPassword(
-        email: email,
+      authResponse = await supabase.auth.signInWithPassword(
+        email: email.trim(),
         password: password,
       );
-      final user = authResponse.user;
-      if (user == null) return false;
+    } on AuthException catch (e) {
+      debugPrint('Login auth error: ${e.message} (${e.statusCode})');
+      throw Exception('Acceso denegado: ${e.message}');
+    }
+    final user = authResponse.user;
+    if (user == null) return false;
 
-      final response = await supabase
+    final Map<String, dynamic> response;
+    try {
+      response = await supabase
           .from('profiles')
           .select()
           .eq('id', user.id)
           .single();
-
-      await _preferences.saveUser(
-        user.id,
-        response['Nombre'] ?? '',
-        response['Telefono'] ?? '',
-        response['RolUsr'] ?? '',
-        response['ClaveFolio'] ?? '',
-      );
-      return true;
-    } catch (e) {
-      return false;
+    } on PostgrestException catch (e) {
+      debugPrint('Login perfil error: ${e.message}');
+      await supabase.auth.signOut();
+      throw Exception(
+          'Entró tu usuario pero no se pudo leer su perfil en la tabla '
+          'profiles (¿falta el INSERT con su UUID o el id no coincide?): '
+          '${e.message}');
     }
+
+    await _preferences.saveUser(
+      user.id,
+      response['Nombre'] ?? '',
+      response['Telefono'] ?? '',
+      response['RolUsr'] ?? '',
+      response['ClaveFolio'] ?? '',
+    );
+    return true;
   }
 
   Future<void> logout(BuildContext context) async {
@@ -132,7 +146,7 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> obtenerGruposDropdown() async {
     final data = await supabase
         .from('Grupos')
-        .select('IdGrupo, NombreGrup')
+        .select('IdGrupo, NombreGrup, destino')
         .eq('status', 1)
         .order('FecCrea', ascending: false);
     return List<Map<String, dynamic>>.from(data);
@@ -603,6 +617,23 @@ class SupabaseService {
     }).eq('idPaq', idPaq).eq('GrupoId', grupoId);
   }
 
+
+  // ─── DESTINO DEL VIAJE ────────────────────────────────────────
+
+  Future<int> contarPaquetesDeGrupo(String grupoId) async {
+    final data = await supabase
+        .from('Paquetes')
+        .select('idPaq')
+        .eq('GrupoId', grupoId);
+    return (data as List).length;
+  }
+
+  /// Cambia el destino (MX/US). El servidor lo rechaza si el viaje ya tiene paquetes.
+  Future<void> cambiarDestinoGrupo(String grupoId, String destino) async {
+    await supabase
+        .from('Grupos')
+        .update({'destino': destino}).eq('IdGrupo', grupoId);
+  }
   // ─── MODO BODEGA ──────────────────────────────────────────────
 
   Future<void> activarModoBodega(String grupoId) async {

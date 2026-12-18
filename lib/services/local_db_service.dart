@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'package:path/path.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 
 /// Base de datos local SQLite — caché offline para paquetes, grupos y clientes.
 class LocalDbService {
   static Database? _db;
   static const _dbName = 'paqueteapp_local.db';
-  static const _version = 2; // subimos a 2 por las nuevas tablas
+  static const _version = 3; // v3: destino (grupos) + is_local (paquetes)
 
   static Future<Database> get db async {
     _db ??= await _abrirBD();
@@ -14,6 +16,9 @@ class LocalDbService {
   }
 
   static Future<Database> _abrirBD() async {
+    // En web SQLite corre sobre WebAssembly y guarda en IndexedDB del navegador
+    // (requiere web/sqlite3.wasm, generado con `dart run sqflite_common_ffi_web:setup`).
+    if (kIsWeb) databaseFactory = databaseFactoryFfiWebNoWebWorker;
     final ruta = join(await getDatabasesPath(), _dbName);
     return openDatabase(
       ruta,
@@ -22,6 +27,12 @@ class LocalDbService {
       onUpgrade: (db, oldV, newV) async {
         // Migrar de v1 (solo clientes) a v2 (+ paquetes/grupos/pendientes)
         await _crearTablas(db, newV);
+        if (oldV == 2) {
+          await db.execute(
+              "ALTER TABLE grupos_cache ADD COLUMN destino TEXT DEFAULT 'US'");
+          await db.execute(
+              "ALTER TABLE paquetes_cache ADD COLUMN is_local INTEGER DEFAULT 0");
+        }
       },
     );
   }
@@ -43,6 +54,7 @@ class LocalDbService {
       CREATE TABLE IF NOT EXISTS grupos_cache (
         IdGrupo       TEXT PRIMARY KEY,
         NombreGrup    TEXT,
+        destino       TEXT DEFAULT 'US',
         FechIni       TEXT,
         FechFin       TEXT,
         status        INTEGER,
@@ -71,6 +83,7 @@ class LocalDbService {
         fotsPaq      TEXT,
         editando_nom TEXT,
         revisadoNom  TEXT,
+        is_local     INTEGER DEFAULT 0,
         synced_at    TEXT,
         PRIMARY KEY (idPaq, GrupoId)
       )
@@ -202,6 +215,7 @@ class LocalDbService {
       batch.insert('grupos_cache', {
         'IdGrupo': g['IdGrupo'],
         'NombreGrup': g['NombreGrup'] ?? '',
+        'destino': g['destino'] ?? 'US',
         'FechIni': g['FechIni'] ?? '',
         'FechFin': g['FechFin'] ?? '',
         'status': g['status'] ?? 1,
@@ -336,6 +350,66 @@ class LocalDbService {
     final d = await db;
     final r = await d
         .rawQuery('SELECT COUNT(*) as n FROM status_pendientes');
+    return (r.first['n'] as int?) ?? 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // PAQUETES PENDIENTES (creados offline)
+  // ═══════════════════════════════════════════════════════════════
+
+  static Future<void> guardarPaqueteOffline({
+    required String idPaq,
+    required String grupoId,
+    required Map<String, dynamic> datos,
+  }) async {
+    final d = await db;
+    await d.insert('paquetes_cache', {
+      'idPaq': idPaq,
+      'GrupoId': grupoId,
+      'LugarId': datos['LugarId'] ?? '',
+      'ClienteNom': datos['ClienteNom'] ?? '',
+      'TelCli': datos['TelCli'] ?? '',
+      'ClienteDir': datos['ClienteDir'] ?? '',
+      'Productos': jsonEncode(datos['Productos'] ?? []),
+      'Observa': datos['Observa'] ?? '',
+      'Peso': (datos['Peso'] ?? 0).toDouble(),
+      'Total': (datos['Total'] ?? 0).toDouble(),
+      'StatusP': datos['StatusP'] ?? 1,
+      'NombreEnvia': datos['NombreEnvia'] ?? '',
+      'TelEnvia': datos['TelEnvia'] ?? '',
+      'ClavIdEnvia': datos['ClavIdEnvia'] ?? '',
+      'fotsPaq': datos['fotsPaq'] ?? '',
+      'editando_nom': datos['editando_nom'] ?? '',
+      'revisadoNom': datos['revisadoNom'] ?? '',
+      'is_local': 1, // Marca como local (no sincronizado)
+      'synced_at': null,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<List<Map<String, dynamic>>> obtenerPaquetesPendientes() async {
+    final d = await db;
+    return d.query('paquetes_cache',
+        where: 'is_local = 1',
+        orderBy: 'synced_at ASC');
+  }
+
+  static Future<void> marcarPaqueteComoSincronizado(String idPaq) async {
+    final d = await db;
+    await d.update(
+      'paquetes_cache',
+      {
+        'is_local': 0,
+        'synced_at': DateTime.now().toIso8601String(),
+      },
+      where: 'idPaq = ?',
+      whereArgs: [idPaq],
+    );
+  }
+
+  static Future<int> contarPaquetesPendientes() async {
+    final d = await db;
+    final r = await d.rawQuery(
+        'SELECT COUNT(*) as n FROM paquetes_cache WHERE is_local = 1');
     return (r.first['n'] as int?) ?? 0;
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:paqueteapp/models/ClientesModel.dart';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:paqueteapp/models/LugarModel.dart';
 import 'package:paqueteapp/models/PaquetesModel.dart';
 import 'package:paqueteapp/providers/preferen_usr.dart';
@@ -22,6 +23,20 @@ class _NuevoPaqState extends State<NuevoPaq> {
 
   List<Map<String, dynamic>> _gruposDropdown = [];
   String _grupoSeleccionado = '';
+
+  /// País de destino del viaje elegido ('US' por defecto: los viajes
+  /// anteriores al campo `destino` iban todos a EE. UU.).
+  String get _paisDestino {
+    for (final g in _gruposDropdown) {
+      if (g['IdGrupo'].toString() == _grupoSeleccionado) {
+        return (g['destino'] ?? 'US').toString();
+      }
+    }
+    return 'US';
+  }
+
+  /// Los lugares de ORIGEN (donde se recoge) son del país contrario.
+  String get _paisOrigen => _paisDestino == 'US' ? 'MX' : 'US';
 
   Lugar? _lugarSeleccionado;
   String lugClavSelec = '';
@@ -514,7 +529,7 @@ class _NuevoPaqState extends State<NuevoPaq> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
                       image: DecorationImage(
-                        image: FileImage(File(e.value.path)),
+                        image: kIsWeb ? NetworkImage(e.value.path) as ImageProvider : FileImage(File(e.value.path)),
                         fit: BoxFit.cover,
                       ),
                     ),
@@ -579,6 +594,11 @@ class _NuevoPaqState extends State<NuevoPaq> {
                           .toList(),
                       onChanged: (v) => setState(() {
                         _grupoSeleccionado = v!;
+                        // Otro viaje puede tener otro destino: los lugares
+                        // elegidos ya no son válidos.
+                        _lugarSeleccionado = null;
+                        lugClavSelec = '';
+                        _lugarEnviaSeleccionado = null;
                         _cargarResumen();
                       }),
                       validator: (v) =>
@@ -644,7 +664,8 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                 decoration: _deco('Ciudad'),
                                 value: _lugarSeleccionado,
                                 items: lugares
-                                    .where((l) => l.statuslug && l.pais == 'US')
+                                    .where((l) =>
+                                        l.statuslug && l.pais == _paisDestino)
                                     .map((l) => DropdownMenuItem<Lugar>(
                                           value: l,
                                           child: Text(l.nombre,
@@ -732,10 +753,17 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                   _direccController.text = c.ClienDir;
                                   clienteEsValido = true;
                                   lugClavSelec = c.ClienLug ?? '';
-                                  _lugarSeleccionado = lugares.firstWhere(
-                                    (l) => l.idClav == c.ClienLug,
-                                    orElse: () => lugares.first,
-                                  );
+                                  // Solo si el lugar del cliente es un destino
+                                  // válido para este viaje (si no, el
+                                  // selector se rompería o quedaría mal).
+                                  final coincide = lugares.where((l) =>
+                                      l.statuslug &&
+                                      l.idClav == c.ClienLug &&
+                                      l.pais == _paisDestino);
+                                  _lugarSeleccionado =
+                                      coincide.isEmpty ? null : coincide.first;
+                                  lugClavSelec =
+                                      _lugarSeleccionado?.idClav ?? '';
                                 } else {
                                   clienteid = '';
                                   clienteEsValido = false;
@@ -797,7 +825,7 @@ class _NuevoPaqState extends State<NuevoPaq> {
                                 decoration: _deco('Ciudad'),
                                 items: lugares
                                     .where(
-                                        (l) => l.statuslug && l.pais == 'MX')
+                                        (l) => l.statuslug && l.pais == _paisOrigen)
                                     .map((l) => DropdownMenuItem<String>(
                                           value: l.idClav,
                                           child: Text(l.nombre,
