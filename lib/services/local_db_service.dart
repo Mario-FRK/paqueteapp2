@@ -8,7 +8,7 @@ import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 class LocalDbService {
   static Database? _db;
   static const _dbName = 'paqueteapp_local.db';
-  static const _version = 3; // v3: destino (grupos) + is_local (paquetes)
+  static const _version = 4; // v4: cola de salida (outbox) + kv_cache
 
   static Future<Database> get db async {
     _db ??= await _abrirBD();
@@ -97,6 +97,29 @@ class LocalDbService {
         grupoId     TEXT NOT NULL,
         nuevoStatus INTEGER NOT NULL,
         creadoAt    TEXT NOT NULL
+      )
+    ''');
+
+    // ── Cola de salida: paquetes capturados que aún no están en la nube.
+    // `payload` guarda todo en JSON (paquete, cliente nuevo, fotos locales).
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS outbox_paquetes (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        idPaq     TEXT NOT NULL,
+        grupoId   TEXT NOT NULL,
+        lugarId   TEXT NOT NULL,
+        payload   TEXT NOT NULL,
+        intentos  INTEGER DEFAULT 0,
+        error     TEXT,
+        creadoAt  TEXT NOT NULL
+      )
+    ''');
+
+    // ── Caché genérico clave/valor (lugares, viajes del dropdown...)
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS kv_cache (
+        clave TEXT PRIMARY KEY,
+        valor TEXT
       )
     ''');
 
@@ -393,7 +416,8 @@ class LocalDbService {
         orderBy: 'synced_at ASC');
   }
 
-  static Future<void> marcarPaqueteComoSincronizado(String idPaq) async {
+  static Future<void> marcarPaqueteComoSincronizado(String idPaq,
+      {String? grupoId}) async {
     final d = await db;
     await d.update(
       'paquetes_cache',
@@ -401,9 +425,129 @@ class LocalDbService {
         'is_local': 0,
         'synced_at': DateTime.now().toIso8601String(),
       },
-      where: 'idPaq = ?',
-      whereArgs: [idPaq],
+      where: grupoId == null ? 'idPaq = ?' : 'idPaq = ? AND GrupoId = ?',
+      whereArgs: grupoId == null ? [idPaq] : [idPaq, grupoId],
     );
+  }
+
+  /// Quita una fila del caché (p. ej. el id provisional cuando se renumera).
+  static Future<void> eliminarPaqueteCache(
+      String idPaq, String grupoId) async {
+    final d = await db;
+    await d.delete('paquetes_cache',
+        where: 'idPaq = ? AND GrupoId = ?', whereArgs: [idPaq, grupoId]);
+  }
+
+  /// Paquetes del viaje/lugar que hay en el caché (incluye los pendientes).
+  static Future<int> contarPaquetesLocales(
+      String grupoId, String? lugarId) async {
+    final d = await db;
+    final conLugar = lugarId != null && lugarId.isNotEmpty;
+    final r = await d.rawQuery(
+        'SELECT COUNT(*) as n FROM paquetes_cache WHERE GrupoId = ?'
+        '${conLugar ? ' AND LugarId = ?' : ''}',
+        conLugar ? [grupoId, lugarId] : [grupoId]);
+    return (r.first['n'] as int?) ?? 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // COLA DE SALIDA (outbox) — todo paquete nuevo se guarda aquí primero
+  // ═══════════════════════════════════════════════════════════════
+
+  static Future<int> encolarPaquete({
+    required String idPaq,
+    required String grupoId,
+    required String lugarId,
+    required Map<String, dynamic> payload,
+  }) async {
+    final d = await db;
+    return d.insert('outbox_paquetes', {
+      'idPaq': idPaq,
+      'grupoId': grupoId,
+      'lugarId': lugarId,
+      'payload': jsonEncode(payload),
+      'intentos': 0,
+      'creadoAt': DateTime.now().toIso8601String(),
+    });
+  }
+
+  static Future<List<Map<String, dynamic>>> obtenerOutbox() async {
+    final d = await db;
+    return d.query('outbox_paquetes', orderBy: 'id ASC');
+  }
+
+  static Future<void> actualizarOutbox(int id,
+      {String? idPaq, Map<String, dynamic>? payload}) async {
+    final d = await db;
+    final vals = <String, Object?>{};
+    if (idPaq != null) vals['idPaq'] = idPaq;
+    if (payload != null) vals['payload'] = jsonEncode(payload);
+    if (vals.isEmpty) return;
+    await d.update('outbox_paquetes', vals, where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<void> marcarOutboxError(int id, String error) async {
+    final d = await db;
+    await d.rawUpdate(
+        'UPDATE outbox_paquetes SET intentos = intentos + 1, error = ? '
+        'WHERE id = ?',
+        [error, id]);
+  }
+
+  static Future<void> eliminarOutbox(int id) async {
+    final d = await db;
+    await d.delete('outbox_paquetes', where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<int> contarOutbox({String? grupoId, String? lugarId}) async {
+    final d = await db;
+    final where = <String>[];
+    final args = <Object?>[];
+    if (grupoId != null && grupoId.isNotEmpty) {
+      where.add('grupoId = ?');
+      args.add(grupoId);
+    }
+    if (lugarId != null && lugarId.isNotEmpty) {
+      where.add('lugarId = ?');
+      args.add(lugarId);
+    }
+    final r = await d.rawQuery(
+        'SELECT COUNT(*) as n FROM outbox_paquetes'
+        '${where.isEmpty ? '' : ' WHERE ${where.join(' AND ')}'}',
+        args);
+    return (r.first['n'] as int?) ?? 0;
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // CACHÉ CLAVE/VALOR (lugares, viajes del dropdown)
+  // ═══════════════════════════════════════════════════════════════
+
+  static Future<void> guardarKv(String clave, Object valor) async {
+    final d = await db;
+    await d.insert('kv_cache', {'clave': clave, 'valor': jsonEncode(valor)},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<dynamic> leerKv(String clave) async {
+    final d = await db;
+    final rows =
+        await d.query('kv_cache', where: 'clave = ?', whereArgs: [clave]);
+    if (rows.isEmpty) return null;
+    try {
+      return jsonDecode(rows.first['valor'] as String);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Cliente por teléfono exacto en el caché local.
+  static Future<Map<String, dynamic>?> buscarClientePorTelefonoLocal(
+      String tel) async {
+    if (tel.trim().isEmpty) return null;
+    final d = await db;
+    final rows = await d.query('clientes_cache',
+        where: 'Telefono = ?', whereArgs: [tel.trim()], limit: 1);
+    return rows.isEmpty ? null : rows.first;
   }
 
   static Future<int> contarPaquetesPendientes() async {

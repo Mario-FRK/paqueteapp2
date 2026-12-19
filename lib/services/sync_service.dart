@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:paqueteapp/services/local_db_service.dart';
+import 'package:paqueteapp/services/outbox_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 
 /// Sincronización entre Supabase y SQLite local.
@@ -63,6 +64,8 @@ class SyncService {
 
   /// Sync completo: primero sube pendientes, luego descarga datos frescos.
   static Future<FullSyncResult> syncCompleto() async {
+    // Primero los paquetes nuevos capturados sin red, luego los cambios de status.
+    await OutboxService.sincronizar();
     final subidos = await subirPendientes();
     final descarga = await sincronizarPaquetes();
     return FullSyncResult(

@@ -421,7 +421,7 @@ class _MonitorScreenState extends State<MonitorScreen> {
                     DataColumn(label: Text('Cliente')),
                     DataColumn(label: Text('Lugar')),
                     DataColumn(label: Text('Remitente')),
-                    DataColumn(label: Text('Artículos')),
+                    DataColumn(label: Text('Artículos extra')),
                     DataColumn(label: Text('Peso'), numeric: true),
                     DataColumn(label: Text('Total'), numeric: true),
                     DataColumn(label: Text('Status')),

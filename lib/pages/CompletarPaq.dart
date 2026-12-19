@@ -35,6 +35,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
   bool _bloqueado = false; // otro usuario está editando
   String _bloqueadoPorNom = '';
   bool _guardoCompleto = false; // true solo si guardó con "Sí, listo"
+  String _firmaInicial = ''; // para detectar cambios sin guardar
 
   String _miUserId = '';
   String _miNombre = '';
@@ -66,6 +67,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
       };
     }).toList();
 
+    _firmaInicial = _firma();
     _iniciarBloqueo();
   }
 
@@ -121,6 +123,65 @@ class _CompletarPaqState extends State<CompletarPaq> {
     super.dispose();
   }
 
+  // ─── SALIR ─────────────────────────────────────────────────────
+
+  /// Resumen de todo lo editable; si cambia respecto al inicial hay cambios.
+  String _firma() => [
+        _productos
+            .map((p) => '${p['cantidad']}|${p['nombre']}|${p['precio']}')
+            .join(';'),
+        peso,
+        imagenesNuevas.length,
+        imagenesExistentes.length,
+        _paqueteEditando.clienteNom,
+        _paqueteEditando.telCli,
+        _paqueteEditando.clienteDir,
+        _paqueteEditando.nombreEnvia,
+        _paqueteEditando.telEnvia,
+        _paqueteEditando.observa,
+      ].join('§');
+
+  bool get _hayCambios => _firma() != _firmaInicial;
+
+  Future<void> _alIntentarSalir(bool didPop) async {
+    if (didPop) return;
+    // Sin cambios, bloqueado por otro usuario o ya guardado: salir directo.
+    if (_bloqueado || _guardoCompleto || _guardando || !_hayCambios) {
+      if (mounted) Navigator.pop(context);
+      return;
+    }
+    final accion = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Salir sin guardar?'),
+        content: const Text(
+            'Hay cambios sin guardar (artículos, peso, fotos o datos). '
+            'Si sales ahora se pierden y el paquete vuelve a Recogido.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'seguir'),
+            child: const Text('Seguir editando'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'salir'),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Salir sin guardar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'guardar'),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (accion == 'salir') {
+      Navigator.pop(context);
+    } else if (accion == 'guardar') {
+      _guardar();
+    }
+  }
+
   // ─── GUARDAR ───────────────────────────────────────────────────
 
   double get _totalExtra => _productos.fold(0.0, (sum, item) {
@@ -129,7 +190,17 @@ class _CompletarPaqState extends State<CompletarPaq> {
         return sum + (c * p);
       });
 
-  double get _totalFinal => _totalExtra + (peso * precioPorZona);
+  /// Libras que se cobran: hasta 10 lb se cobra el mínimo (10 lb); arriba de
+  /// 10 se redondea a libras enteras. Sin peso capturado (0) no hay flete.
+  double get _librasCobradas {
+    if (peso <= 0) return 0;
+    if (peso <= 10) return 10;
+    return peso.roundToDouble();
+  }
+
+  double get _flete => _librasCobradas * precioPorZona;
+
+  double get _totalFinal => _totalExtra + _flete;
 
   Future<void> _guardar() async {
     if (_bloqueado) return;
@@ -398,7 +469,7 @@ class _CompletarPaqState extends State<CompletarPaq> {
             ),
             const SizedBox(width: 6),
             _campoMini(
-                'Flete', (peso * precioPorZona).toStringAsFixed(2),
+                'Traslado', _flete.toStringAsFixed(2),
                 readOnly: true),
             const SizedBox(width: 6),
             _campoMini('Total', _totalFinal.toStringAsFixed(2),
@@ -704,6 +775,15 @@ class _CompletarPaqState extends State<CompletarPaq> {
 
   @override
   Widget build(BuildContext context) {
+    // Confirmación al salir con cambios sin guardar (botón atrás o flecha).
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) => _alIntentarSalir(didPop),
+      child: _pantalla(context),
+    );
+  }
+
+  Widget _pantalla(BuildContext context) {
     final status = _paqueteEditando.statusP;
     final sColor = _statusColor[status] ?? Colors.grey;
     final sNom = _statusNom[status] ?? '?';
@@ -842,13 +922,13 @@ class _CompletarPaqState extends State<CompletarPaq> {
                     child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
-                          _miniTotal('Artículos',
+                          _miniTotal('Artículos extra',
                               '\$${_totalExtra.toStringAsFixed(2)}',
                               Colors.blueAccent),
                           _miniTotal('Peso',
                               '${peso.toStringAsFixed(1)} lb', Colors.purple),
-                          _miniTotal('Flete',
-                              '\$${(peso * precioPorZona).toStringAsFixed(2)}',
+                          _miniTotal('Traslado',
+                              '\$${_flete.toStringAsFixed(2)}',
                               Colors.teal),
                           _miniTotal('Total',
                               '\$${_totalFinal.toStringAsFixed(2)}',

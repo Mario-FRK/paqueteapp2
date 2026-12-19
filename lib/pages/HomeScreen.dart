@@ -8,6 +8,7 @@ import 'package:paqueteapp/pages/PaquetesAdmin.dart';
 import 'package:paqueteapp/pages/loandingpage.dart';
 import '../providers/preferen_usr.dart';
 import '../services/supabase_service.dart';
+import '../services/outbox_service.dart';
 import '../services/sync_service.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -44,7 +45,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _initializePagesAndNavigationItems();
 
-    // Sincronizar datos offline
+    // Subida automática de lo capturado sin red (conectividad + Realtime +
+    // timer) y descarga de datos frescos.
+    OutboxService.iniciarAutoSync();
     SyncService.sincronizarPaquetes().catchError((_) => SyncResult(paquetes: 0, grupos: 0));
 
     setState(() {

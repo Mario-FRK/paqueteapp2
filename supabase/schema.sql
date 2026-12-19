@@ -42,7 +42,7 @@ create table if not exists public."Grupos" (
 alter table public."Grupos" add column if not exists destino text not null default 'US';
 
 create table if not exists public."Clientes" (
-  "idClien"   text primary key,
+  "idClien"   text primary key default gen_random_uuid()::text,
   "Nombre"    text not null,
   "ClavDest"  text,                                -- lugar (idClav)
   "Direccion" text not null default '',

@@ -250,15 +250,18 @@ class _ClientesScreenState extends State<ClientesScreen> {
                                         ClienTel: telCtrl.text,
                                       ),
                                     );
-                                if (id != null) {
-                                  await LocalDbService.upsertCliente({
-                                    'idClien': id,
-                                    'Nombre': nombreCtrl.text.trim(),
-                                    'ClavDest': lugarSeleccionado?.idClav ?? '',
-                                    'Direccion': dirCtrl.text.trim(),
-                                    'Telefono': telCtrl.text,
-                                  });
+                                if (id == null) {
+                                  // Antes se cerraba como si hubiera guardado
+                                  throw Exception(
+                                      'No se pudo guardar el cliente en el servidor');
                                 }
+                                await LocalDbService.upsertCliente({
+                                  'idClien': id,
+                                  'Nombre': nombreCtrl.text.trim(),
+                                  'ClavDest': lugarSeleccionado?.idClav ?? '',
+                                  'Direccion': dirCtrl.text.trim(),
+                                  'Telefono': telCtrl.text,
+                                });
                               } else {
                                 // Editar
                                 await SupabaseService().actualizarCliente(

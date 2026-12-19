@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:paqueteapp/models/LugarModel.dart';
 import 'package:paqueteapp/models/PaquetesModel.dart';
 import 'package:paqueteapp/providers/preferen_usr.dart';
+import 'package:paqueteapp/services/local_db_service.dart';
+import 'package:paqueteapp/services/outbox_service.dart';
 import 'package:paqueteapp/services/supabase_service.dart';
 import 'package:paqueteapp/widgets/BuscarClienteDialog.dart';
 
@@ -73,13 +75,38 @@ class _NuevoPaqState extends State<NuevoPaq> {
     _cargarResumen();
   }
 
+  /// Lugares: de la nube si hay red (y se guardan), si no del caché local.
   Future<void> _cargarLugaresDesdeDB() async {
-    final data = await SupabaseService().obtenerLugares();
+    List<Lugar> data;
+    try {
+      data = await SupabaseService().obtenerLugares();
+      await LocalDbService.guardarKv(
+          'lugares', data.map((l) => l.toMap()).toList());
+    } catch (_) {
+      final cache = await LocalDbService.leerKv('lugares');
+      data = cache is List
+          ? cache
+              .map((e) => Lugar.fromMap(Map<String, dynamic>.from(e)))
+              .toList()
+          : [];
+    }
+    if (!mounted) return;
     setState(() => lugares = data.where((l) => l.statuslug).toList());
   }
 
+  /// Viajes activos: de la nube si hay red (y se guardan), si no del caché.
   Future<void> _cargarGruposActivos() async {
-    final grupos = await SupabaseService().obtenerGruposDropdown();
+    List<Map<String, dynamic>> grupos;
+    try {
+      grupos = await SupabaseService().obtenerGruposDropdown();
+      await LocalDbService.guardarKv('grupos_dropdown', grupos);
+    } catch (_) {
+      final cache = await LocalDbService.leerKv('grupos_dropdown');
+      grupos = cache is List
+          ? cache.map((e) => Map<String, dynamic>.from(e)).toList()
+          : [];
+    }
+    if (!mounted) return;
     setState(() {
       _gruposDropdown = grupos;
       if (_gruposDropdown.isNotEmpty) {
@@ -94,10 +121,28 @@ class _NuevoPaqState extends State<NuevoPaq> {
   }
 
   void _cargarResumen() async {
-    final resultado = await SupabaseService().obtenerResumenPaquetes(
-      grupoId: _grupoSeleccionado,
-      lugarId: _lugarSeleccionado?.idClav,
-    );
+    final lugarId = _lugarSeleccionado?.idClav;
+    Map<String, dynamic> resultado;
+    try {
+      resultado = await SupabaseService().obtenerResumenPaquetes(
+        grupoId: _grupoSeleccionado,
+        lugarId: lugarId,
+      );
+      // La nube aún no cuenta los que están pendientes de subir.
+      final pend = await LocalDbService.contarOutbox(
+          grupoId: _grupoSeleccionado, lugarId: lugarId);
+      resultado['cantidad'] = (resultado['cantidad'] as int) + pend;
+    } catch (_) {
+      // Sin red: el caché local ya incluye los paquetes pendientes.
+      resultado = {
+        'cantidad':
+            await LocalDbService.contarPaquetesLocales(_grupoSeleccionado, lugarId),
+        'peso': 0.0,
+        'total': 0.0,
+        'empaquetados': 0,
+      };
+    }
+    if (!mounted) return;
     setState(() => resumen = resultado);
   }
 
@@ -312,59 +357,53 @@ class _NuevoPaqState extends State<NuevoPaq> {
     setState(() => _guardando = true);
 
     try {
+      // Todo se guarda PRIMERO en el dispositivo (cola local) y después se
+      // sube a la nube si hay red; sin red queda pendiente y se sube solo.
       String clienteIdFinal = clienteid;
+      Map<String, dynamic>? clienteNuevoMap;
+      Map<String, dynamic>? clienteActualizarMap;
+
       if (!clienteEsValido) {
-        // Verificar si el teléfono ya existe
-        final existente = await SupabaseService()
-            .buscarClientePorTelefono(_telefController.text);
+        // 1) caché local, 2) nube (si hay red y responde rápido)
+        Map<String, dynamic>? existente =
+            await LocalDbService.buscarClientePorTelefonoLocal(
+                _telefController.text);
+        existente ??= await SupabaseService()
+            .buscarClientePorTelefono(_telefController.text)
+            .timeout(const Duration(seconds: 4), onTimeout: () => null);
 
         if (existente != null && mounted) {
-          // Mostrar diálogo comparativo
           final decision = await _mostrarDialogoDuplicado(existente);
           if (decision == null) return; // canceló
 
+          clienteIdFinal = existente['idClien'];
           if (decision == 'actualizar') {
-            // Actualizar datos del cliente existente
-            await SupabaseService().actualizarCliente(
-              existente['idClien'],
-              _nombreController.text,
-              _direccController.text,
-            );
-            clienteIdFinal = existente['idClien'];
-          } else {
-            // Usar cliente existente sin cambios
-            clienteIdFinal = existente['idClien'];
+            clienteActualizarMap = {
+              'idClien': clienteIdFinal,
+              'Nombre': _nombreController.text,
+              'Direccion': _direccController.text,
+            };
+            await LocalDbService.upsertCliente({
+              'idClien': clienteIdFinal,
+              'Nombre': _nombreController.text,
+              'ClavDest': existente['ClavDest'] ?? lugClavSelec,
+              'Direccion': _direccController.text,
+              'Telefono': existente['Telefono'] ?? _telefController.text,
+            });
           }
           clienteid = clienteIdFinal;
         } else {
-          // Nuevo cliente
-          final nuevoCliente = Cliente(
-            ClienId: '',
-            ClienNomb: _nombreController.text,
-            ClienLug: lugClavSelec,
-            ClienDir: _direccController.text,
-            ClienTel: _telefController.text,
-          );
-          clienteIdFinal =
-              await SupabaseService().insertarCliente(nuevoCliente) ?? '';
-          if (clienteIdFinal.isEmpty) {
-            _snack('Error al registrar cliente', error: true);
-            return;
-          }
+          // Cliente nuevo: el id se genera aquí, así no hace falta red.
+          clienteIdFinal = OutboxService.nuevoUuid();
+          clienteNuevoMap = {
+            'idClien': clienteIdFinal,
+            'Nombre': _nombreController.text,
+            'ClavDest': lugClavSelec,
+            'Direccion': _direccController.text,
+            'Telefono': _telefController.text,
+          };
+          await LocalDbService.upsertCliente(clienteNuevoMap);
           clienteid = clienteIdFinal;
-        }
-      }
-
-      String fotos = '';
-      if (imagenes.isNotEmpty) {
-        try {
-          fotos = await SupabaseService()
-              .subirImagenesYObtenerCadena(_grupoSeleccionado + _paqueteid, imagenes);
-        } catch (e) {
-          if (mounted) {
-            _snack('Error al subir fotos: $e', error: true);
-          }
-          return;
         }
       }
 
@@ -385,19 +424,42 @@ class _NuevoPaqState extends State<NuevoPaq> {
         clavIdEnvia: _lugarEnviaSeleccionado,
         nombreEnvia: _nombreEnviaController.text,
         telEnvia: _telEnviaController.text,
-        fotsPaq: fotos,
+        fotsPaq: '', // las fotos se suben junto con el paquete
       );
 
-      final ok = await SupabaseService().insertarPaquete(paquete);
-      if (ok) {
-        _resetear();
-        _cargarResumen();
-        _snack('Paquete guardado ✓');
-      } else {
-        _snack('Error al guardar', error: true);
+      try {
+        await OutboxService.encolar(
+          paquete: paquete,
+          clienteNuevo: clienteNuevoMap,
+          clienteActualizar: clienteActualizarMap,
+          imagenes: List<XFile>.of(imagenes),
+        );
+      } catch (e) {
+        _snack('No se pudo guardar en el dispositivo: $e', error: true);
+        return;
       }
+
+      _resetear();
+      _cargarResumen();
+      _snack('Guardado en el dispositivo ✓');
+      _subirYAvisar(); // sin esperar: el usuario ya puede capturar otro
     } finally {
       if (mounted) setState(() => _guardando = false);
+    }
+  }
+
+  /// Intenta subir lo pendiente y avisa el resultado.
+  Future<void> _subirYAvisar() async {
+    final r = await OutboxService.sincronizar();
+    if (!mounted) return;
+    _cargarResumen();
+    if (r.errores.isNotEmpty) {
+      _snack('No se pudo subir: ${r.errores.first}', error: true);
+    } else if (r.subidos > 0 && r.pendientes == 0) {
+      _snack('Subido a la nube ✓');
+    } else if (r.pendientes > 0 && r.sinRed) {
+      _snack('Sin conexión: ${r.pendientes} pendiente(s), se subirán solos',
+          error: true);
     }
   }
 
@@ -643,6 +705,45 @@ class _NuevoPaqState extends State<NuevoPaq> {
                   ),
                 ],
               ),
+            ),
+
+            // ── Pendientes de subir (guardados en el dispositivo)
+            ValueListenableBuilder<int>(
+              valueListenable: OutboxService.pendientes,
+              builder: (context, n, _) {
+                if (n == 0) return const SizedBox.shrink();
+                return ValueListenableBuilder<bool>(
+                  valueListenable: OutboxService.subiendo,
+                  builder: (context, subiendo, _) => Container(
+                    width: double.infinity,
+                    color: Colors.orange.shade50,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 4),
+                    child: Row(children: [
+                      Icon(Icons.cloud_off,
+                          size: 16, color: Colors.orange.shade800),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          subiendo
+                              ? 'Subiendo $n paquete(s)…'
+                              : '$n paquete(s) guardado(s) en el dispositivo, '
+                                  'pendientes de subir',
+                          style: TextStyle(
+                              fontSize: 11, color: Colors.orange.shade900),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: subiendo ? null : _subirYAvisar,
+                        style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact),
+                        child: const Text('Subir ahora',
+                            style: TextStyle(fontSize: 11)),
+                      ),
+                    ]),
+                  ),
+                );
+              },
             ),
 
             // ── Formulario

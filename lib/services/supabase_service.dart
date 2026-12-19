@@ -204,6 +204,10 @@ class SupabaseService {
     required String? telefono,
   }) async {
     try {
+      // Sesión del admin: si "Confirm email" está apagado, signUp abre sesión
+      // como el usuario nuevo y hay que devolver la del admin.
+      final sesionAdmin = supabase.auth.currentSession;
+
       // 1. Crear usuario en auth
       final authResponse = await supabase.auth.signUp(
         email: email,
@@ -216,6 +220,12 @@ class SupabaseService {
       }
 
       final userId = authResponse.user!.id;
+
+      // Restaurar al admin para que el alta del perfil se haga como admin.
+      final refresh = sesionAdmin?.refreshToken;
+      if (refresh != null && supabase.auth.currentUser?.id != sesionAdmin!.user.id) {
+        await supabase.auth.setSession(refresh);
+      }
 
       // 2. Generar clave folio
       final claveFolio = await _generarProximaClave(pais: pais, rol: rol);
@@ -293,6 +303,7 @@ class SupabaseService {
           .single();
       return response['idClien'] as String?;
     } catch (e) {
+      debugPrint('Error insertarCliente: $e');
       return null;
     }
   }
@@ -337,6 +348,54 @@ class SupabaseService {
     } catch (e) {
       return false;
     }
+  }
+
+  // ─── SUBIDA DESDE LA COLA LOCAL (outbox) ──────────────────────
+
+  /// Alta/actualización idempotente de un cliente con id generado en el
+  /// dispositivo (si se reintenta, no se duplica).
+  Future<void> upsertClienteConId(Map<String, dynamic> c) async {
+    await supabase.from('Clientes').upsert({
+      'idClien': c['idClien'],
+      'Nombre': c['Nombre'],
+      'ClavDest': c['ClavDest'],
+      'Direccion': c['Direccion'],
+      'Telefono': c['Telefono'],
+    });
+  }
+
+  /// Fila completa del paquete en la nube, o null si no existe.
+  Future<Map<String, dynamic>?> obtenerPaqueteRawPorId(
+      String idPaq, String grupoId) async {
+    return await supabase
+        .from('Paquetes')
+        .select()
+        .eq('idPaq', idPaq)
+        .eq('GrupoId', grupoId)
+        .maybeSingle();
+  }
+
+  /// Mayor número usado en la nube para ese viaje y lugar (0 si no hay).
+  /// Las claves son `<lugar><número de 3 dígitos>`.
+  Future<int> maxNumeroPaquete(String grupoId, String lugarId) async {
+    final data = await supabase
+        .from('Paquetes')
+        .select('idPaq')
+        .eq('GrupoId', grupoId)
+        .like('idPaq', '$lugarId%');
+    var max = 0;
+    for (final r in data) {
+      final id = (r['idPaq'] ?? '').toString();
+      final n = int.tryParse(id.substring(lugarId.length)) ?? 0;
+      if (n > max) max = n;
+    }
+    return max;
+  }
+
+  /// Inserta el paquete y LANZA el error (a diferencia de [insertarPaquete]),
+  /// para que la cola distinga choque de clave de falta de red.
+  Future<void> insertarPaqueteOrThrow(Map<String, dynamic> map) async {
+    await supabase.from('Paquetes').insert(map);
   }
 
   /// Retorna los paquetes como Map (para guardar en SQLite sin parsear)

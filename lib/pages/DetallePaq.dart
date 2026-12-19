@@ -268,11 +268,11 @@ class DetallePaq extends StatelessWidget {
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
                     children: [
                       pw.Text(
-                        'Artículos: \$${_totalProductos.toStringAsFixed(2)}',
+                        'Artículos extra: \$${_totalProductos.toStringAsFixed(2)}',
                         style: pw.TextStyle(font: font, fontSize: 10),
                       ),
                       pw.Text(
-                        'Flete: \$${(paquete.total - _totalProductos).toStringAsFixed(2)}',
+                        'Traslado: \$${(paquete.total - _totalProductos).toStringAsFixed(2)}',
                         style: pw.TextStyle(font: font, fontSize: 10),
                       ),
                       pw.Divider(),
@@ -699,8 +699,8 @@ class DetallePaq extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Artículos \$${_totalProductos.toStringAsFixed(2)}  ·  '
-                        'Flete \$${(paquete.total - _totalProductos).toStringAsFixed(2)}',
+                        'Artículos extra \$${_totalProductos.toStringAsFixed(2)}  ·  '
+                        'Traslado \$${(paquete.total - _totalProductos).toStringAsFixed(2)}',
                         style: const TextStyle(
                           fontSize: 11,
                           color: Colors.black54,
